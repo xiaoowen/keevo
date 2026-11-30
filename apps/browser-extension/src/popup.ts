@@ -69,7 +69,7 @@ const FILL_RESULTS: Record<string, string> = {
 };
 
 type NoteKind = "info" | "warning" | "danger" | "success";
-type Page = "list" | "generator" | "new_login";
+type Page = "list" | "generator" | "new_login" | "settings";
 
 /** 搜索其他网站的条目（v3 `search`）。 */
 interface SearchState {
@@ -201,24 +201,48 @@ function host(): string {
 
 // ---- 渲染
 
-function header(): HTMLElement {
+/** 列表页（已连接、已解锁）：顶部栏是标志、搜索框与设置，搜索框由 renderItems 放入。 */
+function onList(): boolean {
+  const s = view.state;
+  return view.page === "list" && !view.repairing && s.status === "connected" && !s.locked;
+}
+
+function openSettings(): void {
+  view.page = "settings";
+  view.note = null;
+  render();
+}
+
+/** 顶部栏。锁定页没有顶部栏（设计稿"已锁定"：居中的图标、标题与按钮）。 */
+function header(): HTMLElement | null {
   const h = el("header");
   const s = view.state;
-  if (view.page === "generator" || (view.page === "new_login" && s.status === "connected" && !s.locked)) {
+  const sub =
+    view.page === "settings"
+      ? t("设置")
+      : view.page === "generator"
+        ? t("生成密码")
+        : view.page === "new_login" && s.status === "connected" && !s.locked
+          ? t("新建登录")
+          : null;
+  if (sub !== null) {
+    h.className = "sub";
     h.append(
-      iconButton(glyph("back", 13, 2.4), t("返回"), () => {
+      iconButton(glyph("back", 15, 2.4), t("返回"), () => {
         view.page = "list";
         view.note = null;
         render();
       }),
-      el("h1", view.page === "generator" ? t("生成密码") : t("新建登录")),
+      el("h1", sub),
     );
     return h;
   }
-  h.append(logoMark(20), el("h1", "Keevo"), el("span", t("开发版"), "badge"));
-  if (s.status === "connected" && !view.repairing) {
-    h.append(el("span", s.locked ? t("已锁定") : t("已连接"), s.locked ? "status" : "status ok"));
-  }
+  if (!view.repairing && s.status === "connected" && s.locked) return null;
+  const settings = iconButton(glyph("settings", 16), t("设置"), openSettings);
+  settings.classList.add("end");
+  h.append(logoMark(24));
+  if (!onList()) h.append(el("h1", "Keevo"));
+  h.append(settings);
   return h;
 }
 
@@ -230,9 +254,11 @@ function render(): void {
   if (s.status !== "connected" || s.locked) {
     if (view.page === "new_login") view.page = "list";
   }
-  root.append(header());
+  const top = header();
+  if (top) root.append(top);
 
-  if (view.repairing || s.status === "unpaired") renderPairForm();
+  if (view.page === "settings") renderSettings();
+  else if (view.repairing || s.status === "unpaired") renderPairForm();
   else if (view.page === "generator") renderGenerator();
   else {
     switch (s.status) {
@@ -247,10 +273,14 @@ function render(): void {
       case "error":
         root.append(el("div", ERRORS[s.error] ?? t("出错了（{}）", String(s.error)), "banner danger"));
         root.append(
-          button(t("重新配对"), () => {
-            view.repairing = true;
-            render();
-          }),
+          button(
+            t("重新配对"),
+            () => {
+              view.repairing = true;
+              render();
+            },
+            "bordered",
+          ),
         );
         break;
       case "connected":
@@ -263,7 +293,10 @@ function render(): void {
   if (view.note) {
     const note = el("div", view.note.text, `banner ${view.note.kind}`);
     note.setAttribute("role", "status");
-    root.append(note);
+    // 列表页的底部工具栏贴着弹窗底边，提示放在它上面
+    const bar = root.querySelector(".links");
+    if (bar) bar.before(note);
+    else root.append(note);
   }
   const again = focusedId ? document.getElementById(focusedId) : null;
   if (again) again.focus();
@@ -329,7 +362,7 @@ async function unlock(): Promise<void> {
 }
 
 function renderPairForm(): void {
-  root.append(el("p", t("这个浏览器还没有与 Keevo 配对。配对需要 Keevo 正在运行并已解锁。")));
+  root.append(el("h2", t("与 Keevo 配对")), el("p", t("这个浏览器还没有与 Keevo 配对。配对需要 Keevo 正在运行并已解锁。"), "muted"));
   const label = el("label", t("在 Keevo 中显示的名称"), "field-label");
   const input = el("input");
   input.id = "pair-name";
@@ -351,7 +384,7 @@ function renderPairForm(): void {
       if (r.name) view.name = r.name;
       apply(r.state);
     });
-  });
+  }, "wide");
   input.onkeydown = (e) => {
     if (e.key === "Enter") go.click();
   };
@@ -362,7 +395,7 @@ function renderPairForm(): void {
 
 /** 配对码：6 个词，与 Keevo.app 中显示的完全一致（spec/ipc.md §4.2，spec/sas-wordlist-v1.tsv）。 */
 function renderSas(words: SasWord[]): void {
-  root.append(el("p", t("请在 Keevo 中逐个核对下面 6 个词，顺序也要一致，然后在 Keevo 中确认：")));
+  root.append(el("h2", t("核对配对码")), el("p", t("请在 Keevo 中逐个核对下面 6 个词，顺序也要一致，然后在 Keevo 中确认："), "muted"));
   const grid = el("ol", undefined, "sas");
   grid.setAttribute("aria-label", t("配对码：{}", String(words.map((w) => (LANG === "en" ? w.en : w.zh)).join(t("、")))));
   words.forEach((w, i) => {
@@ -413,7 +446,7 @@ function renderItems(): void {
   };
   const searchBox = el("div", undefined, "search");
   searchBox.append(search);
-  root.append(searchBox);
+  root.querySelector("header .logo")?.after(searchBox);
   if (view.blocked) {
     root.append(
       el("div", t("这个页面上的 Keevo 菜单被遮挡或变得透明，为了安全已经关闭。请在这里选择要填充的登录。"), "banner warning"),
@@ -421,9 +454,13 @@ function renderItems(): void {
   }
   root.append(list);
   renderList(list);
+  // 页内图标没有开启时在这里提示一次；开启后只在设置页中
+  if (!view.inline) {
+    const card = el("div", undefined, "card");
+    card.append(inlineSetting(true));
+    root.append(card);
+  }
   root.append(links());
-  root.append(inlineSetting());
-  if (view.name) root.append(el("p", t("这个浏览器在 Keevo 中显示为「{}」", String(view.name)), "footer"));
 }
 
 function renderList(list: HTMLElement): void {
@@ -431,7 +468,11 @@ function renderList(list: HTMLElement): void {
   const items = filtered();
   const searching = view.query.trim() !== "" && view.version >= 3;
   if (searching) list.append(el("div", t("当前网站 · {}", String(host() || "—")), "section-label"));
-  else if (view.origin) list.append(el("p", view.origin, view.origin.startsWith("https:") ? "origin secure" : "origin"));
+  else if (view.origin) {
+    // https 网站显示锁与主机名；其他页面显示完整的来源，让"不是 https"一目了然
+    const secure = view.origin.startsWith("https:");
+    list.append(el("p", secure ? host() : view.origin, secure ? "origin secure" : "origin"));
+  }
   const current = el("div", undefined, "rows");
   current.setAttribute("role", "listbox");
   current.setAttribute("aria-label", t("当前网站的登录"));
@@ -447,9 +488,15 @@ function renderList(list: HTMLElement): void {
     text.append(highlighted(c.title, "title"), el("div", c.subtitle, "subtitle"));
     const fillButton = button(t("填充"), () => void fill(c), "fill");
     fillButton.disabled = view.busy;
+    if (selected) {
+      // 回车填充选中的条目
+      const key = el("span", "↩", "return");
+      key.setAttribute("aria-hidden", "true");
+      fillButton.append(key);
+    }
     main.append(siteIcon(c.title, view.origin), text, fillButton);
     main.onclick = (e) => {
-      if (e.target === fillButton) return;
+      if (fillButton.contains(e.target as Node)) return;
       view.selected = i;
       renderList(list);
     };
@@ -513,8 +560,8 @@ function otherSites(): HTMLElement {
     const row = el("div", undefined, "item-main other");
     const text = el("div", undefined, "text");
     text.append(highlighted(c.title, "title"), el("div", c.subtitle, "subtitle"));
-    const open = button("", () => void openInKeevo(c.item_id), "secondary open");
-    open.append(glyph("external", 11, 2.2), document.createTextNode(t("打开")));
+    const open = button("", () => void openInKeevo(c.item_id), "chip open");
+    open.append(document.createTextNode(t("打开")), glyph("external", 11, 2.2));
     open.setAttribute("aria-label", t("在 Keevo 中打开 {}", String(c.title)));
     row.append(siteIcon(c.title, ""), text, open);
     rows.append(row);
@@ -562,19 +609,26 @@ async function openInKeevo(itemId?: string): Promise<void> {
   }
 }
 
-/** 底部入口（设计稿）：生成密码、新建登录、在 Keevo 中打开。 */
+/** 底部工具栏（设计稿）：生成密码、新建登录、在 Keevo 中打开。 */
+function tool(icon: SVGSVGElement, text: string, onClick: () => void, iconLast = false): HTMLButtonElement {
+  const b = button("", onClick, "tool");
+  if (iconLast) b.append(document.createTextNode(text), icon);
+  else b.append(icon, document.createTextNode(text));
+  return b;
+}
+
 function links(): HTMLElement {
   const bar = el("footer", undefined, "links");
   bar.append(
-    button(t("生成密码"), () => {
+    tool(glyph("refresh", 14), t("生成密码"), () => {
       view.page = "generator";
       view.note = null;
       render();
       if (!view.generated) void regenerate();
-    }, "link"),
+    }),
   );
   if (view.version >= 2) {
-    const create = button(t("新建登录"), () => void startNewLogin(), "link");
+    const create = tool(glyph("plus", 14), t("新建登录"), () => void startNewLogin());
     if (!onWebsite()) {
       create.disabled = true;
       create.title = t("当前页面不是网站");
@@ -582,7 +636,7 @@ function links(): HTMLElement {
     bar.append(create);
   }
   if (view.version >= 3) {
-    const open = button(t("在 Keevo 中打开"), () => void openInKeevo(), "link");
+    const open = tool(glyph("external", 13), t("在 Keevo 中打开"), () => void openInKeevo(), true);
     open.classList.add("end");
     bar.append(open);
   }
@@ -591,47 +645,102 @@ function links(): HTMLElement {
 
 /**
  * 标准模式开关：在输入框旁显示 Keevo 图标需要"读取和更改网站数据"的权限，默认不申请（最小权限模式），
- * 由用户在这里开启（docs/ux.md §4.5）。关闭后仍可用弹窗或快捷键填充。
+ * 由用户开启（docs/ux.md §4.5）。关闭后仍可用弹窗或快捷键填充。
+ * 没有开启时在列表页提示（`compact`），开启后只在设置页中。
  */
-function inlineSetting(): HTMLElement {
-  const row = el("div", undefined, "setting");
+function inlineSetting(compact = false): HTMLElement {
+  const row = el("label", undefined, "card-row");
   const text = el("div", undefined, "text");
+  const title = t("在输入框旁显示 Keevo 图标");
   text.append(
-    el("div", t("在输入框旁显示 Keevo 图标"), "setting-title"),
+    el("div", title, compact ? "setting-title" : undefined),
     el("div", view.inline ? t("已开启。刷新页面后生效。") : t("需要读取和更改网站数据的权限。不开启时可用快捷键或这个弹窗填充。"), "subtitle"),
   );
-  const toggle = button(view.inline ? t("关闭") : t("开启"), () => {
+  const toggle = el("input");
+  toggle.type = "checkbox";
+  toggle.setAttribute("role", "switch");
+  toggle.setAttribute("aria-label", title);
+  toggle.checked = view.inline;
+  toggle.onclick = () => {
     // 权限请求必须是点击之后的第一个异步操作
     const change = view.inline
       ? chrome.permissions.remove({ origins: SITE_ORIGINS })
       : chrome.permissions.request({ origins: SITE_ORIGINS });
-    void change.then(
-      async () => {
-        view.inline = await chrome.permissions.contains({ origins: SITE_ORIGINS });
-        render();
-      },
-      () => undefined,
-    );
-  }, "secondary");
+    const done = async (): Promise<void> => {
+      view.inline = await chrome.permissions.contains({ origins: SITE_ORIGINS });
+      render();
+    };
+    // 被拒绝或出错时同样按实际的权限恢复开关
+    void change.then(done, done);
+  };
   row.append(text, toggle);
   return row;
+}
+
+/** 设置页（设计稿"设置"）：页内图标开关、连接状态、这个浏览器在 Keevo 中的名称、版本。 */
+function renderSettings(): void {
+  const s = view.state;
+  const inline = el("div", undefined, "card");
+  inline.append(inlineSetting());
+
+  const connection = el("div", undefined, "card");
+  const status = el("div", undefined, "card-row");
+  const [label, ok]: [string, boolean] =
+    s.status === "connected"
+      ? [s.locked ? t("已锁定") : t("已连接"), !s.locked]
+      : s.status === "unpaired"
+        ? [t("未配对"), false]
+        : s.status === "error"
+          ? [t("未连接"), false]
+          : [t("正在连接 Keevo…"), false];
+  status.append(el("span", t("连接"), "text"), el("span", label, ok ? "status ok" : "status"));
+  connection.append(status);
+  if (view.name) {
+    const name = el("div", undefined, "card-row");
+    name.append(el("span", t("在 Keevo 中显示为"), "text"), el("span", view.name, "value"));
+    connection.append(name);
+  }
+  if (s.status === "error") {
+    const again = el("div", undefined, "card-row");
+    again.append(
+      el("span", t("重新配对"), "text"),
+      button(
+        t("配对…"),
+        () => {
+          view.repairing = true;
+          view.page = "list";
+          render();
+        },
+        "bordered",
+      ),
+    );
+    connection.append(again);
+  }
+  const manifest = chrome.runtime.getManifest();
+  root.append(inline, connection, el("p", t("Keevo 浏览器扩展 {} · 开发版", String(manifest.version_name ?? manifest.version)), "about"));
 }
 
 /** 选中条目的更多操作：复制用户名、复制密码、一次性密码、在 Keevo 中打开。 */
 function actions(c: Candidate): HTMLElement {
   const bar = el("div", undefined, "actions");
-  const copyUser = button(t("复制用户名"), () => void copyUsername(c), "secondary");
-  const copyPass = button(t("复制密码"), () => void copySecret(c, "password"), "secondary");
-  const otp = button(t("一次性密码"), () => void showTotp(c), "secondary");
+  const copyUser = button(t("复制用户名"), () => void copyUsername(c), "chip");
+  const copyPass = button(t("复制密码"), () => void copySecret(c, "password"), "chip");
+  const otp = button(t("一次性密码"), () => void showTotp(c), "chip");
   for (const b of [copyUser, copyPass, otp]) b.disabled = view.busy;
   bar.append(copyUser, copyPass, otp);
-  if (view.version >= 3) bar.append(button(t("在 Keevo 中打开"), () => void openInKeevo(c.item_id), "secondary"));
+  if (view.version >= 3) {
+    const open = button("", () => void openInKeevo(c.item_id), "chip");
+    open.setAttribute("aria-label", t("在 Keevo 中打开 {}", String(c.title)));
+    open.title = t("在 Keevo 中打开");
+    open.append(glyph("external", 13));
+    bar.append(open);
+  }
   if (view.totp?.itemId === c.item_id) {
     const code = view.totp.code;
     const box = el("div", undefined, "totp");
     const digits = el("span", code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code, "totp-code");
     digits.setAttribute("aria-label", t("一次性密码 {}", String(code.split("").join(" "))));
-    box.append(digits, button(t("复制"), () => void copySecret(c, "totp"), "secondary"));
+    box.append(digits, el("span", t("30 秒后隐藏"), "totp-hint"), button(t("复制"), () => void copySecret(c, "totp"), "chip accent"));
     bar.append(box);
   }
   return bar;
@@ -771,8 +880,8 @@ function renderGenerator(): void {
       }),
     );
   }
-  const copy = button(t("复制"), () => void copyText(view.generated?.value ?? "", t("密码")), "secondary big");
-  const fillPage = button(t("填入网页"), () => void fillGenerated(), "big");
+  const copy = button(t("复制"), () => void copyText(view.generated?.value ?? "", t("密码")), "secondary");
+  const fillPage = button(t("填入网页"), () => void fillGenerated());
   copy.disabled = !view.generated;
   fillPage.disabled = !view.generated || !onWebsite();
   if (!onWebsite()) fillPage.title = t("当前页面不是网站");
@@ -849,7 +958,7 @@ function renderNewLogin(): void {
       f.password !== "" && f.password === f.generated ? t("已生成 {} 位随机密码，可以改成你自己的。", String([...f.password].length)) : "";
   };
   updateHint();
-  const save = button(t("保存到 Keevo"), () => void saveLogin(), "big");
+  const save = button(t("保存到 Keevo"), () => void saveLogin());
   pw.oninput = () => {
     f.password = pw.value;
     save.disabled = f.password === "" || view.busy;
@@ -877,7 +986,7 @@ function renderNewLogin(): void {
       view.page = "list";
       render();
     },
-    "secondary big",
+    "secondary",
   );
   const buttons = el("div", undefined, "form-buttons");
   buttons.append(cancel, save);

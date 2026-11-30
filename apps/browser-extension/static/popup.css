@@ -1,67 +1,43 @@
-/* 弹窗样式。颜色、间距、圆角、字体一律取自 tokens.css（由 design/build_tokens.py 生成）。 */
+/* 弹窗样式。颜色、间距、圆角、字体一律取自 tokens.css（由 design/build_tokens.py 生成）；
+   标志、网站图标、提示横幅在 base.css。控件的尺寸与 Keevo.app 的 Components.swift 对齐。 */
 body {
   margin: 0;
-  width: 340px;
+  width: 360px;
   background: var(--kv-bg-canvas);
   color: var(--kv-fg-primary);
   font: var(--kv-type-body);
 }
-main { padding: var(--kv-space-3) var(--kv-space-4) var(--kv-space-4); }
-header { display: flex; align-items: center; gap: var(--kv-space-2); margin-bottom: var(--kv-space-3); }
-h1 { font: var(--kv-type-headline); margin: 0; }
-.logo {
-  flex: none;
-  display: grid;
-  place-items: center;
-  color: var(--kv-fg-on-accent);
-  background: var(--kv-accent-fill);
-  border-radius: 5px;
-}
-/* 连接状态：圆点 + 文字（不只靠颜色） */
-.status {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font: var(--kv-type-caption);
-  color: var(--kv-fg-secondary);
-}
-.status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.status.ok { color: var(--kv-status-success-fg); }
-.badge {
-  font: var(--kv-type-caption);
-  color: var(--kv-fg-secondary);
-  border: 1px solid var(--kv-border-subtle);
-  border-radius: var(--kv-radius-xs);
-  padding: 0 var(--kv-space-1);
-}
+main { padding: 0 var(--kv-space-4) var(--kv-space-4); }
+/* 顶部栏：标志 + 搜索框（或标题）+ 设置；子页面为返回 + 标题 */
+header { display: flex; align-items: center; gap: var(--kv-space-2); padding: var(--kv-space-3) 0 var(--kv-space-2); margin: 0 calc(-1 * var(--kv-space-1)); }
+header.sub { gap: var(--kv-space-1); margin: 0 calc(-1 * var(--kv-space-2)); padding-bottom: var(--kv-space-3); }
+header .end { margin-left: auto; }
+h1, h2 { font: var(--kv-type-headline); margin: 0; }
+h2 { margin-top: var(--kv-space-1); }
 p { margin: var(--kv-space-2) 0; }
 .muted { color: var(--kv-fg-secondary); }
-.origin { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); word-break: break-all; margin: var(--kv-space-2) 0 var(--kv-space-1); }
+h2 + .muted { font: var(--kv-type-footnote); line-height: 17px; margin-top: var(--kv-space-1); }
+.note { font: var(--kv-type-caption); line-height: 15px; color: var(--kv-fg-secondary); }
+/* 当前网站与分组标题 */
+.origin, .section-label {
+  font: var(--kv-type-caption);
+  font-weight: 600;
+  color: var(--kv-fg-secondary);
+  word-break: break-all;
+  margin: 0;
+  padding: var(--kv-space-1) 0 var(--kv-space-1-5);
+}
 /* https 网站前加锁形图标（与地址栏一致） */
 .origin.secure::before {
   content: "";
   display: inline-block;
-  width: 10px;
-  height: 11px;
-  margin-right: 6px;
+  width: 9px;
+  height: 10px;
+  margin-right: 5px;
   vertical-align: -1px;
   background: currentColor;
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 11'%3E%3Cpath d='M2.5 4.5V3.3a2.5 2.5 0 0 1 5 0v1.2' fill='none' stroke='black' stroke-width='1.3'/%3E%3Crect x='1' y='4.5' width='8' height='6' rx='1.2'/%3E%3C/svg%3E") center / contain no-repeat;
 }
-.note { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); }
-
-/* 提示横幅：信息不只靠颜色传达，前缀图标区分级别 */
-.banner { display: flex; gap: var(--kv-space-2); padding: var(--kv-space-2) var(--kv-space-3); border-radius: var(--kv-radius-md); font: var(--kv-type-footnote); }
-.banner::before { font-weight: 700; }
-.banner.danger { color: var(--kv-status-danger-fg); background: var(--kv-status-danger-bg); }
-.banner.danger::before { content: "✕"; }
-.banner.warning { color: var(--kv-status-warning-fg); background: var(--kv-status-warning-bg); }
-.banner.warning::before { content: "!"; }
-.banner.info { color: var(--kv-status-info-fg); background: var(--kv-status-info-bg); }
-.banner.info::before { content: "i"; }
-.banner.success { color: var(--kv-status-success-fg); background: var(--kv-status-success-bg); }
-.banner.success::before { content: "✓"; }
 main > .banner { margin-top: var(--kv-space-3); }
 main > button { margin-top: var(--kv-space-3); }
 
@@ -83,26 +59,28 @@ main > button { margin-top: var(--kv-space-3); }
   background: var(--kv-bg-sunken);
   border-radius: var(--kv-radius-md);
 }
-.sas-index { font: var(--kv-type-caption); color: var(--kv-fg-tertiary); }
+.sas-index { font: var(--kv-type-caption); color: var(--kv-fg-secondary); }
 .sas-zh { font: var(--kv-type-title); }
 .sas-en { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); }
 
-/* 表单 */
+/* 表单：标签在上，输入框高 32、圆角 8（Keevo.app 的 LabeledInput） */
 .field-label { display: block; font: var(--kv-type-footnote); color: var(--kv-fg-secondary); margin-top: var(--kv-space-3); }
 input {
   box-sizing: border-box;
   width: 100%;
+  height: 32px;
   font: var(--kv-type-body);
   color: var(--kv-fg-primary);
-  background: var(--kv-bg-surface);
+  background: var(--kv-bg-canvas);
   border: 1px solid var(--kv-border-control);
-  border-radius: var(--kv-radius-sm);
-  padding: var(--kv-space-1-5) var(--kv-space-2);
-  margin: var(--kv-space-1) 0;
+  border-radius: var(--kv-radius-md);
+  padding: 0 10px;
+  margin: var(--kv-space-1-5) 0 var(--kv-space-1);
 }
+input::placeholder { color: var(--kv-fg-tertiary); }
 input:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 0; }
-/* 搜索框（设计稿）：浅灰底、无边框、圆角 8，左侧放大镜 */
-.search { position: relative; }
+/* 搜索框：浅灰底、无边框，左侧放大镜（Keevo.app 的 KVSearchField） */
+.search { position: relative; flex: 1; min-width: 0; }
 .search::before {
   content: "";
   position: absolute;
@@ -116,142 +94,213 @@ input:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 0
   pointer-events: none;
 }
 #search {
+  display: block;
   margin: 0;
-  padding: 7px var(--kv-space-2) 7px 30px;
+  padding: 0 var(--kv-space-2) 0 30px;
   background: var(--kv-bg-sunken);
   border: 0;
-  border-radius: var(--kv-radius-md);
 }
-#search::placeholder { color: var(--kv-fg-tertiary); }
+#search:focus-visible { background: var(--kv-bg-canvas); }
 
-/* 锁定 */
-.locked { display: flex; flex-direction: column; align-items: center; text-align: center; padding: var(--kv-space-3) var(--kv-space-2) var(--kv-space-2); }
+/* 锁定：居中的图标、标题、说明与主按钮 */
+.locked { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 28px var(--kv-space-2) var(--kv-space-2); }
 .locked-icon {
   display: grid;
   place-items: center;
   width: 52px;
   height: 52px;
-  border-radius: 14px;
+  border-radius: 15px;
   color: var(--kv-accent-fg);
   background: var(--kv-accent-subtle);
 }
-.locked h2 { font: var(--kv-type-headline); margin: var(--kv-space-3) 0 0; }
-.locked p { font: var(--kv-type-footnote); margin: var(--kv-space-1-5) 0 0; }
-.footer { font: var(--kv-type-caption); color: var(--kv-fg-tertiary); margin-top: var(--kv-space-3); }
-.setting { display: flex; align-items: center; gap: var(--kv-space-2); margin-top: var(--kv-space-3); padding-top: var(--kv-space-3); border-top: 1px solid var(--kv-border-subtle); }
-.setting .text { flex: 1; min-width: 0; }
-.setting-title { font: var(--kv-type-footnote); font-weight: 600; }
-.setting .subtitle { white-space: normal; }
+.locked h2 { margin: var(--kv-space-3) 0 0; }
+.locked p { font: var(--kv-type-footnote); line-height: 17px; margin: var(--kv-space-1-5) 0 0; }
+.locked button.wide { width: auto; margin-top: var(--kv-space-4); }
+.locked .note { margin-top: 10px; }
+.locked .note button.link { margin-left: var(--kv-space-1); }
 
-/* 候选条目：选中的一行展开更多操作 */
-.list { border-top: 1px solid var(--kv-border-subtle); margin-top: var(--kv-space-1); }
-.list > .muted { padding: var(--kv-space-3) 0 var(--kv-space-1); margin: 0; }
-.item { border-top: 1px solid var(--kv-border-subtle); padding: var(--kv-space-1) 0; }
-.item:first-child { border-top-color: transparent; }
-.item.selected { background: var(--kv-bg-selected); border-radius: var(--kv-radius-md); border-top-color: transparent; }
+/* 卡片与设置行（Keevo.app 的 KVCard、SettingsRow）：标题与说明在左、控件在右，行间细分隔线 */
+.card, .gen-card { margin-top: var(--kv-space-3); border: 1px solid var(--kv-border-subtle); border-radius: 10px; }
+.card-row, .gen-row { display: flex; align-items: center; gap: var(--kv-space-3); min-height: 20px; padding: 9px var(--kv-space-3); font: var(--kv-type-body); }
+.card-row + .card-row, .gen-row + .gen-row { border-top: 1px solid var(--kv-border-subtle); }
+.card-row .text { flex: 1; min-width: 0; }
+.card-row .subtitle { white-space: normal; font: var(--kv-type-caption); line-height: 15px; margin-top: 2px; }
+.card-row .value { color: var(--kv-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting-title { font: var(--kv-type-footnote); font-weight: 600; }
+/* 连接状态：圆点 + 文字（不只靠颜色） */
+.status { display: inline-flex; align-items: center; gap: 6px; font: var(--kv-type-footnote); color: var(--kv-fg-secondary); }
+.status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.status.ok { color: var(--kv-status-success-fg); }
+.about { font: var(--kv-type-caption); color: var(--kv-fg-secondary); text-align: center; margin: var(--kv-space-3) 0 0; }
+
+/* 候选条目：选中的一行为品牌色实底（与 Keevo.app 的快速访问面板一致），并展开更多操作 */
+.rows { display: flex; flex-direction: column; gap: 2px; margin: 0 calc(-1 * var(--kv-space-2)); }
+.rows > .muted { margin: var(--kv-space-1) var(--kv-space-2) var(--kv-space-2); }
 .item-main {
   display: flex;
   align-items: center;
-  gap: var(--kv-space-2);
-  padding: var(--kv-space-1) var(--kv-space-2);
+  gap: 10px;
+  padding: var(--kv-space-2);
+  border-radius: var(--kv-radius-md);
   cursor: default;
 }
 .item-main .text { flex: 1; min-width: 0; }
-.actions { display: flex; flex-wrap: wrap; gap: var(--kv-space-1-5); padding: 0 var(--kv-space-2) var(--kv-space-2) 44px; }
-.totp { display: flex; align-items: center; gap: var(--kv-space-2); width: 100%; }
-.totp-code { font: var(--kv-type-mono-large); letter-spacing: 0.04em; }
+.item:not(.selected) .item-main:hover { background: var(--kv-bg-hover); }
+.item.selected .item-main { color: var(--kv-fg-on-accent); background: var(--kv-accent-fill); }
+.item.selected .subtitle { color: color-mix(in srgb, var(--kv-fg-on-accent) 88%, transparent); }
+.item.selected .site-icon { box-shadow: 0 0 0 1px color-mix(in srgb, var(--kv-fg-on-accent) 35%, transparent); }
+.item.selected mark { background: color-mix(in srgb, var(--kv-fg-on-accent) 28%, transparent); }
 .title { font: var(--kv-type-body-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtitle { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.site-icon {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font: 600 13px/1 var(--kv-font-sans);
+mark { color: inherit; background: var(--kv-status-warning-bg); border-radius: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--kv-space-1); padding: 2px var(--kv-space-2) var(--kv-space-1-5) 46px; }
+.totp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: var(--kv-space-1);
+  padding: var(--kv-space-2) var(--kv-space-2) var(--kv-space-2) var(--kv-space-3);
+  border-radius: var(--kv-radius-md);
+  background: var(--kv-bg-sunken);
 }
+.totp-code { flex: 1; font: var(--kv-type-mono-large); letter-spacing: 0.04em; }
+.totp-hint { font: var(--kv-type-caption); color: var(--kv-fg-secondary); }
+.others { margin-top: var(--kv-space-1); }
+.others > .muted { margin: var(--kv-space-1) 0; }
 
+/* ---- 按钮（Keevo.app 的 KVButtonStyle）：主操作品牌色填充，高 34、圆角 8 */
 button {
+  box-sizing: border-box;
+  min-height: 34px;
   font: var(--kv-type-body-strong);
   color: var(--kv-fg-on-accent);
   background: var(--kv-accent-fill);
   border: 0;
-  border-radius: var(--kv-radius-sm);
-  padding: var(--kv-space-1) var(--kv-space-3);
+  border-radius: var(--kv-radius-md);
+  padding: 0 var(--kv-space-4);
   cursor: pointer;
   transition: background var(--kv-duration-fast) var(--kv-easing-standard);
 }
 button:hover { background: var(--kv-accent-fill-hover); }
-button:disabled { opacity: 0.5; cursor: default; }
+button:disabled { opacity: 0.45; cursor: default; }
+button:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
+button.wide { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: var(--kv-space-2); }
+/* 次要操作：浅底细边 */
 button.secondary {
-  font: var(--kv-type-footnote);
+  font-weight: 500;
   color: var(--kv-fg-primary);
   background: var(--kv-bg-surface);
   border: 1px solid var(--kv-border-subtle);
-  padding: 3px var(--kv-space-2);
 }
-/* 行内的"填充"：紧凑的主按钮 */
-button.fill { font: var(--kv-type-footnote); font-weight: 600; padding: 4px 12px; border-radius: 6px; }
 button.secondary:hover { background: var(--kv-bg-hover); }
-button:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
-
-/* ---- 搜索全部条目、生成密码、新建登录、解锁（设计稿"扩展 · 弹窗：搜索、生成密码、新建登录与解锁"） */
-
-/* 只有图标的按钮：返回、重新生成、显示密码 */
-button.icon-button {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  color: var(--kv-accent-fg);
-  background: transparent;
-  border-radius: var(--kv-radius-sm);
-}
-button.icon-button:hover { background: var(--kv-bg-hover); }
-header button.icon-button { color: var(--kv-fg-primary); background: var(--kv-bg-sunken); width: 22px; height: 22px; }
-
-/* 文字链接样式的按钮（底部入口） */
-button.link {
-  font: var(--kv-type-footnote);
-  color: var(--kv-accent-fg);
-  background: transparent;
-  padding: 0;
-  border-radius: var(--kv-radius-xs);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-button.link:hover { background: transparent; color: var(--kv-accent-fill-hover); }
-.links { display: flex; gap: var(--kv-space-3); margin-top: var(--kv-space-3); padding-top: var(--kv-space-2); border-top: 1px solid var(--kv-border-subtle); }
-.links .end { margin-left: auto; }
-
-.section-label { font: var(--kv-type-caption); font-weight: 600; color: var(--kv-fg-secondary); padding: var(--kv-space-2) 0 var(--kv-space-1); }
-.list:has(> .section-label:first-child) { border-top: 0; }
-.others { margin-top: var(--kv-space-1); }
-.others > .muted { margin: var(--kv-space-1) 0; }
-.item-main.other { padding-left: 0; padding-right: 0; }
-button.open { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-/* 边框按钮："在全部条目中搜索" */
+/* 描边按钮：高 28、圆角 6（"重新配对""在全部条目中搜索"） */
 button.bordered {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: var(--kv-space-1-5);
+  min-height: 28px;
+  padding: 0 var(--kv-space-3);
   font: var(--kv-type-footnote);
   font-weight: 600;
   color: var(--kv-fg-primary);
   background: var(--kv-bg-raised);
   border: 1px solid var(--kv-border-control);
-  margin-top: var(--kv-space-2);
+  border-radius: 6px;
 }
 button.bordered:hover { background: var(--kv-bg-hover); }
-button.wide { width: 100%; padding: 6px var(--kv-space-3); }
-.locked button.wide { width: auto; display: inline-flex; align-items: center; gap: var(--kv-space-2); margin-top: var(--kv-space-3); padding: 7px var(--kv-space-4); }
-.locked .note { margin-top: var(--kv-space-2); }
-.locked .note button.link { margin-left: var(--kv-space-1); }
+button.bordered.wide { min-height: 32px; margin-top: var(--kv-space-2); }
+/* 行内的"填充"：紧凑的主按钮，只在选中或鼠标悬停的行上显示（键盘聚焦时也显示） */
+button.fill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 10px;
+  font: var(--kv-type-footnote);
+  font-weight: 600;
+  border-radius: 6px;
+  opacity: 0;
+}
+.item-main:hover button.fill, button.fill:focus-visible, .item.selected button.fill { opacity: 1; }
+.item-main:hover button.fill:disabled, .item.selected button.fill:disabled { opacity: 0.45; }
+.item.selected button.fill { color: var(--kv-accent-fill-hover); background: var(--kv-fg-on-accent); }
+.item.selected button.fill:hover { background: color-mix(in srgb, var(--kv-fg-on-accent) 90%, transparent); }
+.item.selected button.fill:focus-visible { outline-color: var(--kv-fg-on-accent); }
+button.fill .return { font-weight: 500; opacity: 0.6; }
+/* 选中条目下方的操作、"打开"：无边框的浅底小按钮 */
+button.chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--kv-space-1);
+  min-height: 26px;
+  padding: 0 var(--kv-space-2);
+  font: var(--kv-type-footnote);
+  color: var(--kv-fg-primary);
+  background: color-mix(in srgb, var(--kv-fg-primary) 6%, transparent);
+  border-radius: 6px;
+}
+button.chip:hover { background: color-mix(in srgb, var(--kv-fg-primary) 12%, transparent); }
+button.chip.accent { font-weight: 600; color: var(--kv-accent-fg); }
+button.chip svg { color: var(--kv-fg-secondary); }
+/* 只有图标的按钮：返回、设置、重新生成、显示密码（高 28，悬停时浅底） */
+button.icon-button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  min-height: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--kv-accent-fg);
+  background: transparent;
+  border-radius: 6px;
+}
+button.icon-button:hover { background: var(--kv-bg-hover); }
+header button.icon-button { color: var(--kv-fg-secondary); }
+header.sub button.icon-button { color: var(--kv-fg-primary); }
+/* 品牌色文字的行内操作 */
+button.link {
+  min-height: 0;
+  font: var(--kv-type-footnote);
+  font-weight: 600;
+  color: var(--kv-accent-fg);
+  background: transparent;
+  padding: 0;
+  border-radius: var(--kv-radius-xs);
+}
+button.link:hover { background: transparent; opacity: 0.8; }
+
+/* 底部工具栏：生成密码、新建登录、在 Keevo 中打开（Keevo.app 顶部栏的无边框按钮） */
+.links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: var(--kv-space-3) calc(-1 * var(--kv-space-4)) calc(-1 * var(--kv-space-4));
+  padding: var(--kv-space-1-5) var(--kv-space-2);
+  border-top: 1px solid var(--kv-border-subtle);
+  background: var(--kv-bg-surface);
+}
+.links .end { margin-left: auto; }
+button.tool {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--kv-space-1-5);
+  min-height: 28px;
+  padding: 0 var(--kv-space-2);
+  font: var(--kv-type-footnote);
+  font-weight: 500;
+  color: var(--kv-fg-primary);
+  background: transparent;
+  border-radius: 6px;
+}
+button.tool:hover:not(:disabled) { background: var(--kv-bg-hover); }
+button.tool svg { color: var(--kv-fg-secondary); }
+
 .spinner {
   width: 12px;
   height: 12px;
@@ -264,14 +313,16 @@ button.wide { width: 100%; padding: 6px var(--kv-space-3); }
 @keyframes kv-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
-/* 生成密码 */
+/* ---- 生成密码 */
+/* 分段控件（Keevo.app 的 KVSegmented）：浅灰底，选中段白色浮起 */
 .segmented { display: flex; gap: 2px; padding: 2px; border-radius: var(--kv-radius-md); background: var(--kv-bg-sunken); }
 .segmented button {
   flex: 1;
+  min-height: 26px;
   font: var(--kv-type-body);
   color: var(--kv-fg-secondary);
   background: transparent;
-  padding: 4px 0;
+  padding: 0;
   border-radius: 6px;
 }
 .segmented button:hover { background: transparent; color: var(--kv-fg-primary); }
@@ -281,33 +332,31 @@ button.wide { width: 100%; padding: 6px var(--kv-space-3); }
   align-items: center;
   gap: var(--kv-space-1-5);
   margin-top: var(--kv-space-3);
-  padding: var(--kv-space-2) var(--kv-space-1-5) var(--kv-space-2) var(--kv-space-3);
-  border-radius: var(--kv-radius-lg);
+  padding: 10px var(--kv-space-1-5) 10px var(--kv-space-3);
+  border-radius: 10px;
   background: var(--kv-bg-sunken);
 }
 .gen-value output { flex: 1; min-width: 0; font: var(--kv-type-mono-large); word-break: break-all; }
-mark { color: inherit; background: var(--kv-status-warning-bg); border-radius: 2px; }
 .classified .digit { color: var(--kv-secret-digit); }
 .classified .symbol { color: var(--kv-secret-symbol); }
-.meter { display: flex; align-items: center; gap: 6px; margin-top: var(--kv-space-2); font: var(--kv-type-footnote); }
+.meter { display: flex; align-items: center; gap: var(--kv-space-1); margin-top: var(--kv-space-2); font: var(--kv-type-footnote); }
 .meter .bar { width: 18px; height: 4px; border-radius: 2px; background: var(--kv-bg-sunken); }
 .meter.danger .bar.on, .meter.danger .level { background-color: var(--kv-status-danger-fg); color: var(--kv-status-danger-fg); }
 .meter.warning .bar.on, .meter.warning .level { background-color: var(--kv-status-warning-fg); color: var(--kv-status-warning-fg); }
 .meter.success .bar.on, .meter.success .level { background-color: var(--kv-status-success-fg); color: var(--kv-status-success-fg); }
-.meter .level { background: none !important; font-weight: 600; margin-left: 2px; }
-.gen-card { margin-top: var(--kv-space-3); border: 1px solid var(--kv-border-subtle); border-radius: var(--kv-radius-lg); }
-.gen-row { display: flex; align-items: center; gap: var(--kv-space-2); padding: var(--kv-space-2) var(--kv-space-3); font: var(--kv-type-body); }
-.gen-row + .gen-row { border-top: 1px solid var(--kv-border-subtle); }
+.meter .level { background: none !important; font-weight: 600; margin-left: var(--kv-space-1); }
 .gen-row > span:first-child { flex: none; }
-.gen-row input[role="switch"] { flex: none; margin: 0 0 0 auto; }
-.gen-row input[type="range"] { flex: 1; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--kv-accent-fill); }
+.gen-row input[role="switch"] { margin-left: auto; }
+.gen-row input[type="range"] { flex: 1; height: auto; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--kv-accent-fill); }
 .badge-value { font: var(--kv-type-mono); font-weight: 600; padding: 1px 6px; border-radius: 5px; background: var(--kv-bg-sunken); min-width: 2ch; text-align: center; }
 /* 开关：复选框外观换成拨动开关 */
 input[role="switch"] {
   appearance: none;
+  flex: none;
   position: relative;
   width: 32px;
   height: 20px;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: var(--kv-radius-full);
@@ -329,16 +378,38 @@ input[role="switch"]::after {
 }
 input[role="switch"]:checked { background: var(--kv-accent-fill); }
 input[role="switch"]:checked::after { left: 14px; }
+input[role="switch"]:focus-visible { outline-offset: 2px; }
 .pair-buttons, .form-buttons { display: flex; gap: var(--kv-space-2); margin-top: var(--kv-space-3); }
 .pair-buttons button { flex: 1; }
 .form-buttons { justify-content: flex-end; }
-button.big { padding: 6px var(--kv-space-3); }
-button.secondary.big { font: var(--kv-type-body-strong); }
 
-/* 新建登录 */
+/* ---- 新建登录 */
 .field-label:first-child, .field .field-label { margin-top: 0; }
-.readonly { margin: var(--kv-space-1) 0 0; padding: var(--kv-space-1-5) var(--kv-space-2); border-radius: var(--kv-radius-md); background: var(--kv-bg-surface); color: var(--kv-fg-primary); }
-.password-row { display: flex; align-items: center; gap: 2px; border: 1px solid var(--kv-border-control); border-radius: var(--kv-radius-sm); padding-right: 4px; margin: var(--kv-space-1) 0; background: var(--kv-bg-surface); }
-.password-row input { flex: 1; min-width: 0; margin: 0; border: 0; background: transparent; font: var(--kv-type-mono); }
+.readonly {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 32px;
+  margin: var(--kv-space-1-5) 0 0;
+  padding: var(--kv-space-1-5) 10px;
+  border-radius: var(--kv-radius-md);
+  background: var(--kv-bg-surface);
+  font: var(--kv-type-body);
+  color: var(--kv-fg-primary);
+}
+.password-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  box-sizing: border-box;
+  border: 1px solid var(--kv-border-control);
+  border-radius: var(--kv-radius-md);
+  padding-right: 3px;
+  margin: var(--kv-space-1-5) 0 var(--kv-space-1);
+  background: var(--kv-bg-canvas);
+}
+.password-row input { flex: 1; min-width: 0; height: 100%; margin: 0; border: 0; background: transparent; font: var(--kv-type-mono); }
 .password-row:focus-within { outline: 2px solid var(--kv-focus-ring); }
 .password-row input:focus-visible { outline: none; }
+.password-row button.icon-button { width: 24px; height: 24px; min-height: 24px; border-radius: var(--kv-radius-sm); }

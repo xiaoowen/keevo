@@ -1,0 +1,74 @@
+/* 弹窗、页内菜单与保存栏共用的元素：标志、网站图标、提示横幅、键帽。颜色、间距、圆角、字体一律取自 tokens.css。 */
+
+/* 标志与网站图标：圆角为尺寸的 28%（design/README.md） */
+.logo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--kv-fg-on-accent);
+  background: var(--kv-accent-fill);
+  border-radius: 28%;
+}
+.site-icon {
+  flex: none;
+  border-radius: 28%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font: 600 13px/1 var(--kv-font-sans);
+}
+
+/* 提示横幅：信息不只靠颜色传达，每个级别的图标形状不同（与 Keevo.app 的 Banner 一致） */
+.banner {
+  position: relative;
+  padding: var(--kv-space-2) var(--kv-space-3) var(--kv-space-2) 34px;
+  border-radius: var(--kv-radius-md);
+  font: var(--kv-type-footnote);
+  line-height: 17px;
+}
+.banner::before {
+  content: "";
+  position: absolute;
+  left: var(--kv-space-3);
+  top: 10px;
+  width: 14px;
+  height: 14px;
+  background: currentColor;
+  -webkit-mask: var(--kv-banner-icon) center / contain no-repeat;
+  mask: var(--kv-banner-icon) center / contain no-repeat;
+}
+.banner strong { display: block; font-weight: 600; }
+.banner.info {
+  color: var(--kv-status-info-fg);
+  background: var(--kv-status-info-bg);
+  --kv-banner-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM8 3.9a1 1 0 1 1 0 2 1 1 0 0 1 0-2zM7.2 7h1.6v5H7.2z'/%3E%3C/svg%3E");
+}
+.banner.success {
+  color: var(--kv-status-success-fg);
+  background: var(--kv-status-success-bg);
+  --kv-banner-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zM4.1 8.3l1.1-1.1 1.8 1.8 3.9-4.3 1.2 1.1-5 5.5z'/%3E%3C/svg%3E");
+}
+.banner.warning {
+  color: var(--kv-status-warning-fg);
+  background: var(--kv-status-warning-bg);
+  --kv-banner-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M8 1.2 15.3 14H.7zM7.2 5.6h1.6V10H7.2zM8 11a1 1 0 1 1 0 2 1 1 0 0 1 0-2z'/%3E%3C/svg%3E");
+}
+.banner.danger {
+  color: var(--kv-status-danger-fg);
+  background: var(--kv-status-danger-bg);
+  --kv-banner-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill-rule='evenodd' d='M5.1 1h5.8L15 5.1v5.8L10.9 15H5.1L1 10.9V5.1zM5.9 4.8 8 6.9l2.1-2.1 1.1 1.1L9.1 8l2.1 2.1-1.1 1.1L8 9.1l-2.1 2.1-1.1-1.1L6.9 8 4.8 5.9z'/%3E%3C/svg%3E");
+}
+
+/* 键帽（与 Keevo.app 快速访问面板底部的提示一致） */
+kbd {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: 18px;
+  padding: 1px var(--kv-space-1);
+  text-align: center;
+  font: 500 11px/14px var(--kv-font-sans);
+  color: var(--kv-fg-secondary);
+  background: var(--kv-bg-raised);
+  border: 1px solid var(--kv-border-subtle);
+  border-radius: 4px;
+}

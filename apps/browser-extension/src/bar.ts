@@ -8,6 +8,7 @@
 // - 更新会覆盖已有数据，Keevo.app 还会再请用户确认一次。
 
 import { t } from "./i18n.js";
+import { glyph, logoMark } from "./brand.js";
 import { createGuard } from "./guard.js";
 import type { BarInit, BarRequest, BarResponse } from "./types.js";
 
@@ -63,14 +64,21 @@ function render(note?: { kind: "info" | "danger" | "success"; text: string }): v
   const buttons = el("div", undefined, "buttons");
   if (note?.kind !== "success") {
     buttons.append(
-      action(init.kind === "update" ? t("更新") : t("保存"), "primary", () => void save()),
       action(init.kind === "update" ? t("不更新") : t("不保存"), "secondary", () => void ask({ type: "bar_dismiss" })),
+      action(init.kind === "update" ? t("更新") : t("保存"), "primary", () => void save()),
     );
+    // 主操作在最右（与 Keevo.app 的面板一致），"不再提示"最不显眼
     if (init.kind === "save") {
-      buttons.append(action(t("此网站不再提示"), "link", () => void ask({ type: "bar_never" })));
+      buttons.prepend(action(t("此网站不再提示"), "link", () => void ask({ type: "bar_never" })));
     }
   }
-  root.append(text, buttons);
+  let mark = logoMark(28);
+  if (note?.kind === "success") {
+    mark = el("span", undefined, "done");
+    mark.append(glyph("check", 16, 2.4));
+    mark.setAttribute("aria-hidden", "true");
+  }
+  root.append(mark, text, buttons);
   document.body.classList.toggle("armed", guard.ready());
 }
 

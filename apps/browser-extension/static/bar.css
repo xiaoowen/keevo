@@ -1,6 +1,7 @@
-/* 保存栏样式。颜色、间距、圆角、字体一律取自 tokens.css。 */
+/* 保存栏样式。颜色、间距、圆角、字体一律取自 tokens.css；标志在 base.css。按钮高 28、圆角 6，与 Keevo.app 顶部栏的紧凑按钮一致。 */
 html, body { margin: 0; height: 100%; background: var(--kv-bg-raised); color: var(--kv-fg-primary); font: var(--kv-type-body); }
-main { box-sizing: border-box; height: 100%; display: flex; align-items: center; gap: var(--kv-space-3); padding: var(--kv-space-2) var(--kv-space-3); }
+main { box-sizing: border-box; height: 100%; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 var(--kv-space-3); }
+.done { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 28%; color: var(--kv-status-success-fg); background: var(--kv-status-success-bg); }
 .text { flex: 1; min-width: 0; }
 .title { font: var(--kv-type-body-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtitle { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -9,15 +10,20 @@ main { box-sizing: border-box; height: 100%; display: flex; align-items: center;
 .muted { color: var(--kv-fg-secondary); margin: 0; }
 .buttons { display: flex; align-items: center; gap: var(--kv-space-1-5); flex: none; }
 button {
+  box-sizing: border-box;
+  height: 28px;
   font: var(--kv-type-footnote);
   font-weight: 600;
-  border-radius: var(--kv-radius-sm);
-  padding: var(--kv-space-1) var(--kv-space-2-5, 10px);
+  border-radius: 6px;
+  padding: 0 var(--kv-space-3);
+  white-space: nowrap;
   cursor: default;
 }
 button.primary { color: var(--kv-fg-on-accent); background: var(--kv-accent-fill); border: 0; }
-button.secondary { color: var(--kv-fg-primary); background: var(--kv-bg-surface); border: 1px solid var(--kv-border-control); }
-button.link { color: var(--kv-fg-secondary); background: none; border: 0; font-weight: 400; padding: var(--kv-space-1); }
+button.secondary { color: var(--kv-fg-primary); background: var(--kv-bg-raised); border: 1px solid var(--kv-border-control); padding: 0 10px; }
+button.link { color: var(--kv-fg-secondary); background: none; border: 0; font-weight: 400; padding: 0 var(--kv-space-1-5); }
+body.armed button.primary:hover { background: var(--kv-accent-fill-hover); }
+body.armed button.secondary:hover, body.armed button.link:hover { background: var(--kv-bg-hover); }
 /* 可见满 500 毫秒（body.armed）之前，按钮显示为不可用：点了也不会生效 */
 body:not(.armed) button { opacity: 0.55; }
 body.armed button { cursor: pointer; }

@@ -1,60 +1,60 @@
-/* 页内菜单样式。颜色、间距、圆角、字体一律取自 tokens.css。 */
+/* 页内菜单样式。颜色、间距、圆角、字体一律取自 tokens.css；标志、网站图标、提示横幅、键帽在 base.css。 */
 html, body { margin: 0; background: var(--kv-bg-raised); color: var(--kv-fg-primary); font: var(--kv-type-body); }
 /* body 与菜单的窗口一样大，放不下的内容在 body 内滚动：点击防护观察的 body 才能完整可见（矮小的 iframe 中菜单被限高时） */
 html, body { height: 100%; }
 html { overflow: hidden; }
 body { overflow-y: auto; }
-main { padding: var(--kv-space-2); }
-.head { display: flex; align-items: center; gap: var(--kv-space-1-5); padding: var(--kv-space-1) var(--kv-space-1-5) var(--kv-space-2); }
-.label { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); white-space: nowrap; }
-.logo { flex: none; display: grid; place-items: center; color: var(--kv-fg-on-accent); background: var(--kv-accent-fill); border-radius: 4px; }
-.site { font: var(--kv-type-body-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-p { margin: var(--kv-space-1) var(--kv-space-1-5); }
-.muted { color: var(--kv-fg-secondary); }
-.hint { font: var(--kv-type-footnote); color: var(--kv-fg-tertiary); }
-.banner { padding: var(--kv-space-1-5) var(--kv-space-2); border-radius: var(--kv-radius-md); font: var(--kv-type-footnote); margin: var(--kv-space-1) 0; }
-.banner strong { display: block; font-weight: 600; margin-bottom: 2px; }
-.banner.warning { color: var(--kv-status-warning-fg); background: var(--kv-status-warning-bg); }
-.banner.danger { color: var(--kv-status-danger-fg); background: var(--kv-status-danger-bg); }
-.banner.info { color: var(--kv-status-info-fg); background: var(--kv-status-info-bg); }
+.head { display: flex; align-items: center; gap: var(--kv-space-1-5); padding: 10px var(--kv-space-3) var(--kv-space-1-5); }
+.label, .site { font: var(--kv-type-caption); font-weight: 600; color: var(--kv-fg-secondary); white-space: nowrap; }
+.label { margin-right: -2px; }
+.site { overflow: hidden; text-overflow: ellipsis; }
+p { margin: 0; }
+.message { display: flex; align-items: center; gap: var(--kv-space-2); padding: var(--kv-space-1) var(--kv-space-3) var(--kv-space-3); font: var(--kv-type-footnote); line-height: 17px; color: var(--kv-fg-secondary); }
+.message svg { flex: none; color: var(--kv-accent-fg); }
+.banner { margin: 2px var(--kv-space-2) var(--kv-space-2); }
 
-.list { display: flex; flex-direction: column; gap: 2px; }
-.site-icon {
-  flex: none;
-  border-radius: 7px;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font: 600 13px/1 var(--kv-font-sans);
-}
-.enter { font: var(--kv-type-footnote); color: var(--kv-fg-tertiary); visibility: hidden; }
+.list { display: flex; flex-direction: column; gap: 2px; padding: 0 var(--kv-space-1-5); }
+.list:not(:empty) { padding-bottom: var(--kv-space-1-5); }
+.enter { font: 500 11px/14px var(--kv-font-sans); white-space: nowrap; visibility: hidden; }
 body.armed button.item:hover .enter, button.item:focus-visible .enter { visibility: visible; }
+/* 按键提示：贴着菜单底边的一条 */
 .keys {
-  font: var(--kv-type-caption);
-  color: var(--kv-fg-tertiary);
-  margin: var(--kv-space-1) 0 0;
-  padding: var(--kv-space-2) var(--kv-space-1-5) var(--kv-space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--kv-space-3);
+  padding: 7px var(--kv-space-3);
   border-top: 1px solid var(--kv-border-subtle);
+  background: color-mix(in srgb, var(--kv-fg-primary) 4%, transparent);
+  font: var(--kv-type-caption);
+  color: var(--kv-fg-secondary);
 }
+.keys > span { display: inline-flex; align-items: center; gap: 3px; }
+.keys kbd + span { margin-left: 2px; }
+.keys .end { margin-left: auto; }
 button.item {
   all: unset;
   box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: var(--kv-space-2);
+  gap: 10px;
   width: 100%;
-  padding: var(--kv-space-1-5) var(--kv-space-2);
+  padding: 7px var(--kv-space-2);
   border-radius: var(--kv-radius-md);
   cursor: default;
 }
-button.item:focus-visible { background: var(--kv-bg-selected); }
 .text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .title { font: var(--kv-type-body-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtitle { font: var(--kv-type-footnote); color: var(--kv-fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.confirm { font: var(--kv-type-caption); color: var(--kv-status-warning-fg); }
+.confirm { font: var(--kv-type-caption); font-weight: 600; color: var(--kv-status-warning-fg); white-space: nowrap; }
 
 /* 可见满 500 毫秒（body.armed）之前，条目显示为不可用：点了也不会填充 */
 body:not(.armed) button.item { opacity: 0.55; }
-body.armed button.item:hover, body.armed button.item:focus-visible { background: var(--kv-bg-selected); cursor: pointer; }
-button.item:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: -2px; }
+/* 鼠标悬停或键盘聚焦的一行：品牌色实底白字（与 Keevo.app 的快速访问面板一致） */
+body.armed button.item:hover, button.item:focus-visible { color: var(--kv-fg-on-accent); background: var(--kv-accent-fill); }
+body.armed button.item:hover { cursor: pointer; }
+body.armed button.item:hover .subtitle, button.item:focus-visible .subtitle,
+body.armed button.item:hover .enter, button.item:focus-visible .enter,
+body.armed button.item:hover .confirm, button.item:focus-visible .confirm { color: color-mix(in srgb, var(--kv-fg-on-accent) 88%, transparent); }
+body.armed button.item:hover .site-icon, button.item:focus-visible .site-icon { box-shadow: 0 0 0 1px color-mix(in srgb, var(--kv-fg-on-accent) 35%, transparent); }
+button.item:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 1px; }
 button.item:disabled { opacity: 0.55; }

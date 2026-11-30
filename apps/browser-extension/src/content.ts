@@ -631,7 +631,7 @@
 
   function showBar(): void {
     if (bar || window !== window.top) return;
-    const width = Math.min(460, innerWidth - 16);
+    const width = Math.min(500, innerWidth - 16);
     const { host, root } = topLayerHost(width, 56);
     const frame = document.createElement("iframe");
     frame.src = chrome.runtime.getURL("bar.html");

@@ -6,7 +6,7 @@
 // - 菜单只拿到条目概要；凭据由 Service Worker 直接发给发起菜单的那个帧，不经过这里。
 
 import { t } from "./i18n.js";
-import { logoMark, siteIcon } from "./brand.js";
+import { lockGlyph, logoMark, siteIcon } from "./brand.js";
 import { createGuard } from "./guard.js";
 import type { Candidate, MenuInit, MenuRequest, MenuResponse } from "./types.js";
 
@@ -72,12 +72,15 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
   const head = el("div", undefined, "head");
   head.append(
     logoMark(16),
-    el("span", init.kind === "otp" ? t("Keevo · 一次性密码填入") : t("Keevo · 填充到"), "label"),
+    el("span", init.kind === "otp" ? t("一次性密码填入") : t("填充到"), "label"),
     el("span", host(init.origin), "site"),
   );
   root.append(head);
   if (init.message) {
-    root.append(el("p", MESSAGES[init.message] ?? MESSAGES.error, "muted"));
+    const message = el("p", undefined, "message");
+    if (init.message === "locked") message.append(lockGlyph(15));
+    message.append(el("span", MESSAGES[init.message] ?? MESSAGES.error));
+    root.append(message);
   } else {
     if (init.crossSite) {
       const warn = el(
@@ -101,12 +104,25 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
     list.setAttribute("role", "listbox");
     items.forEach((c) => list.append(row(c)));
     root.append(list);
-    if (items.length > 0) root.append(el("p", t("↑↓ 选择 · ↩ 填充 · Esc 关闭"), "keys"));
+    if (items.length > 0) root.append(keys());
   }
   if (note) root.append(el("p", note.text, `banner ${note.kind}`));
   updateReady();
   // 报告内容本身（main）的高度：body 与菜单窗口一样大，scrollHeight 也不会小于窗口，用它们菜单只会变高不会变矮
   void ask({ type: "menu_size", height: Math.ceil(root.getBoundingClientRect().height) });
+}
+
+/** 底部的按键提示：键帽 + 文字（与 Keevo.app 的快速访问面板一致）。 */
+function keys(): HTMLElement {
+  const bar = el("p", undefined, "keys");
+  const hint = (caps: string[], text: string, cls?: string): HTMLElement => {
+    const group = el("span", undefined, cls);
+    for (const cap of caps) group.append(el("kbd", cap));
+    group.append(el("span", text));
+    return group;
+  };
+  bar.append(hint(["↑", "↓"], t("选择")), hint(["↩"], t("填充")), hint(["esc"], t("关闭"), "end"));
+  return bar;
 }
 
 function row(c: Candidate): HTMLElement {
@@ -118,7 +134,7 @@ function row(c: Candidate): HTMLElement {
   text.append(el("span", c.title, "title"), el("span", c.subtitle, "subtitle"));
   b.append(siteIcon(c.title, init?.origin ?? ""), text);
   if (pendingConfirm !== c.item_id) {
-    const enter = el("span", "↩", "enter");
+    const enter = el("span", `↩ ${t("填充")}`, "enter");
     enter.setAttribute("aria-hidden", "true");
     b.append(enter);
   }

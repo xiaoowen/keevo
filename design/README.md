@@ -95,18 +95,20 @@ python3 design/build_tokens.py --check  # CI：对比度达标且产物已更新
 | 秘密值 | `SecretText` | — | 默认圆点；显示需用户主动操作 |
 | 字符分色 | `classifiedText`、`CharClass` | — | 字母：`fg.primary`；数字：`secret.digit`；符号：`secret.symbol` |
 | 大字显示 | `LargeTypeView`、`LargeTypeButton` | — | 每字符一格，带序号与图例；入口按钮显示 "Aa" |
-| 提示横幅 | `Banner` | `.banner` | 信息 / 成功 / 注意 / 危险，每级图标不同，不只靠颜色区分 |
+| 提示横幅 | `Banner` | `.banner`（`base.css`） | 信息 / 成功 / 注意 / 危险，每级图标不同，不只靠颜色区分 |
 | 配对码 | `PairingCode` | `.sas` | 6 个词，3 列 2 行，两端排版一致 |
-| 按钮 | `KVButtonStyle`（`.kvPrimary` 等） | `button`、`.secondary`、`.fill` | 主操作品牌色填充；"编辑""锁定"描边；次要操作浅底；行内操作为品牌色文字。顶部栏用紧凑尺寸（高 28） |
-| 字段卡片 | `KVCard`、`CardRow`、`CardRowDivider` | — | 细边框、圆角 10；标签列宽 92、12pt 次要色；行间细分隔线 |
+| 按钮 | `KVButtonStyle`（`.kvPrimary` 等） | `button`、`.secondary`、`.bordered`、`.chip`、`.tool`、`.fill` | 主操作品牌色填充（高 34、圆角 8）；"编辑""锁定"描边；次要操作浅底；行内操作为品牌色文字。顶部栏与扩展的工具栏、保存栏用紧凑尺寸（高 28、圆角 6） |
+| 字段卡片 | `KVCard`、`CardRow`、`CardRowDivider` | `.card`、`.card-row` | 细边框、圆角 10；标签列宽 92、12pt 次要色；行间细分隔线 |
 | 分组标题 | `GroupTitle` | — | 13pt 半粗、次要色 |
 | 输入框 | `LabeledInput`（标签在上）、`.kvInput()`（编辑器） | `input`、`#search` | 聚焦时 2pt `focus.ring`；占位文字用 `fg.tertiary` |
 | 面板 | `SheetScaffold` | — | 图标 + 标题 + 说明，内容，底部按钮靠右；左下可放倒计时等说明 |
-| 设置行 | `SettingsSection`、`SettingsRow`、`.kvSwitch()` | `.setting` | 标题与说明在左、控件在右；说明放在卡片下方 |
-| 分段控件 | `KVSegmented` | — | 浅灰底，选中段白色浮起 |
+| 设置行 | `SettingsSection`、`SettingsRow`、`.kvSwitch()` | `.card-row`、`input[role="switch"]` | 标题与说明在左、控件在右；说明放在卡片下方 |
+| 分段控件 | `KVSegmented` | `.segmented` | 浅灰底，选中段白色浮起 |
 | 标签 | `Pill`、`FlowLayout` | — | 品牌色浅底胶囊，放不下时换行 |
 | 倒计时环 | `CountdownRing` | — | 18pt，与剩余秒数文字同时显示 |
-| 强度 | `StrengthMeter` | — | 四段条 + 文字 + 比特熵，不只靠颜色 |
+| 强度 | `StrengthMeter` | `.meter` | 四段条 + 文字 + 比特熵，不只靠颜色 |
+| 选中行 | 快速访问面板的结果行 | `.item.selected`、页内菜单的 `button.item` | 品牌色实底、白字；网站图标加一圈浅色描边，与底色分开 |
+| 键帽 | 快速访问面板底部的提示 | `kbd`（`base.css`） | 11pt、浮起底色、细边、圆角 4 |
 | 空状态 | `EmptyState` | `.muted` | 图标、标题、一句说明（告诉用户下一步做什么） |
 | 轻提示 | `ToastView` | — | 底部居中，2 秒后消失（"已复制 · 90 秒后清除"） |
 
