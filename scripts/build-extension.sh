@@ -13,7 +13,8 @@ EXT="$ROOT/apps/browser-extension"
 WASM_BINDGEN_VERSION="0.2.130"   # 必须与 crates/keevo-wasm 中锁定的 wasm-bindgen 版本一致
 
 if ! wasm-bindgen --version 2>/dev/null | grep -q " $WASM_BINDGEN_VERSION"; then
-  echo "需要 wasm-bindgen-cli $WASM_BINDGEN_VERSION：cargo install wasm-bindgen-cli --version $WASM_BINDGEN_VERSION --locked" >&2
+  # 变量名后紧跟全角标点时必须加花括号：非 UTF-8 环境的 bash 会把标点的字节当作变量名的一部分（CI 上报 unbound variable）
+  echo "需要 wasm-bindgen-cli ${WASM_BINDGEN_VERSION}：cargo install wasm-bindgen-cli --version $WASM_BINDGEN_VERSION --locked" >&2
   exit 1
 fi
 

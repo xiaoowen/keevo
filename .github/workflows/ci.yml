@@ -105,8 +105,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: 安装 rust-toolchain.toml 指定的工具链
-        run: rustup toolchain install
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      # 打包时会构建浏览器扩展并放进应用包（scripts/package-macos.sh），需要 WASM 目标、wasm-bindgen 与扩展的 npm 依赖
+      - name: 安装 Rust 工具链、WASM 目标与 wasm-bindgen
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - name: 安装 npm 依赖（锁文件，不运行安装脚本）
+        working-directory: apps/browser-extension
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: SAS 词表的拼音检查（系统的汉字转拼音）
         run: swift scripts/check-sas-wordlist.swift
       - name: 构建并运行冒烟测试
