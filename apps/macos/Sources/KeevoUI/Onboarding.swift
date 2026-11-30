@@ -822,6 +822,7 @@ struct EmergencyKitSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("应急包"),
             subtitle: tr("在新设备上登录或从备份恢复时需要它"),
             systemImage: "lifepreserver",

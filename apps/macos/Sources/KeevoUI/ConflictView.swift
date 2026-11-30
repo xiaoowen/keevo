@@ -92,6 +92,7 @@ struct ConflictSheet: View {
     var body: some View {
         let shown = current ?? detail
         SheetScaffold(
+            focusContainer: true,
             title: tr("处理冲突"),
             subtitle: tr("其他设备对这个条目做了不同的修改。为每一处选择要保留的版本；没有处理的冲突会一直保留，不会丢失。"),
             systemImage: "arrow.triangle.branch",

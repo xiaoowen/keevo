@@ -479,6 +479,7 @@ struct BreachCheckConfirmSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("开启泄露检查？"),
             subtitle: tr("Keevo 会联网查询 Have I Been Pwned（haveibeenpwned.com）。"),
             systemImage: "globe",

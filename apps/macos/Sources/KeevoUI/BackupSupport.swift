@@ -315,6 +315,7 @@ struct RestorePickerSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("选择要恢复的备份"),
             subtitle: nil,
             systemImage: "archivebox",
@@ -415,6 +416,7 @@ struct RestoreConfirmSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("从备份恢复？"),
             subtitle: tr("恢复到「{} · {}」的备份。", "\(BackupText.when(backup.createdMs))", "\(BackupText.kind(backup.kind))"),
             systemImage: "arrow.uturn.backward",

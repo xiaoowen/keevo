@@ -876,6 +876,7 @@ struct SshConfigSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("配置 ~/.ssh/config"),
             subtitle: tr("在文件开头加入下面几行，让 ssh 经 Keevo 的 Agent 使用密钥。原文件会备份为 config.keevo-backup。"),
             systemImage: "doc.badge.gearshape",
@@ -962,6 +963,7 @@ struct GitSigningSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("配置 Git 提交签名"),
             subtitle: tr("Git 会经 Keevo 的 SSH Agent 用所选的密钥签名提交。将运行下面的命令（修改 ~/.gitconfig）。"),
             systemImage: "signature",

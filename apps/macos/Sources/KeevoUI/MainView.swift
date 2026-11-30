@@ -3,6 +3,7 @@
 // 主窗口（docs/ux.md §2，设计稿"macOS · 主窗口"）：侧边栏 → 条目列表 → 条目详情。
 // 不使用系统工具栏：搜索与新建在列表顶部，编辑与锁定在详情顶部；新建、生成密码、搜索也在菜单栏中（⌘N、⇧⌘G、⌘F）。
 
+import AppKit
 import KeevoKit
 import SwiftUI
 
@@ -55,6 +56,8 @@ struct MainView: View {
     @AppStorage("list.sortReversed") private var sortReversed = false
     @FocusState private var searchFocused: Bool
     @FocusState private var listFocused: Bool
+    /// 主窗口关闭过：再次打开时重新安放键盘焦点（见 `claimFocus`）。
+    @ViewState private var refocusOnKey = false
     @ViewState private var showingNewLogin = false
     /// 在新建登录的面板中返回并选了其他类型：面板关闭后打开那个类型的新建面板。
     @ViewState private var pendingChoice: NewItemChoice?
@@ -149,6 +152,27 @@ struct MainView: View {
             selectAfterSidebarChange = nil
         }
         .onChange(of: model.mainRequest) { handle(model.mainRequest) }
+        .onAppear(perform: claimFocus)
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            if Self.isMainWindow(note.object) { refocusOnKey = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+            guard refocusOnKey, Self.isMainWindow(note.object) else { return }
+            refocusOnKey = false
+            // 等 AppKit 选完第一个控件之后再放焦点
+            DispatchQueue.main.async(execute: claimFocus)
+        }
+    }
+
+    private static func isMainWindow(_ object: Any?) -> Bool {
+        (object as? NSWindow)?.identifier?.rawValue.hasPrefix("main") == true
+    }
+
+    /// 主界面出现、或主窗口关闭后再次打开（菜单栏、快速访问）时，把键盘焦点放到条目列表上（没有条目时放到搜索框）。
+    /// 否则开启全键盘控制后，AppKit 会把焦点框放在窗口中第一个按钮（排序）上，而且不随点击移动。
+    private func claimFocus() {
+        guard model.editingItem == nil, sidebar != .security, !searchFocused else { return }
+        if visibleItems.isEmpty { searchFocused = true } else { listFocused = true }
     }
 
     private func handle(_ request: MainRequest?) {

@@ -894,6 +894,8 @@ extension View {
 
 /// 面板（sheet）的统一框架：标题区（可选图标）、内容、底部按钮靠右。
 struct SheetScaffold<Content: View, Footer: View>: View {
+    /// 没有输入框的面板设为 true：打开时焦点给面板本身（见 `ContainerFocus`），否则开启全键盘控制后焦点框停在第一个按钮上。
+    var focusContainer = false
     let title: String
     var subtitle: String?
     var systemImage: String?
@@ -905,6 +907,10 @@ struct SheetScaffold<Content: View, Footer: View>: View {
     @ViewBuilder let footer: Footer
 
     var body: some View {
+        if focusContainer { panel.kvContainerFocus() } else { panel }
+    }
+
+    private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: KV.Space.s3) {
                 if let systemImage {

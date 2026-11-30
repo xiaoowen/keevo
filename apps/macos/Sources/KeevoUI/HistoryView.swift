@@ -23,6 +23,7 @@ struct HistorySheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("历史版本"),
             subtitle: tr("保留最近 20 个版本与 90 天内的全部版本"),
             systemImage: "clock.arrow.circlepath",

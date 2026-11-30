@@ -355,6 +355,7 @@ struct KdfConfirmSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("解锁参数异常"),
             subtitle: tr("这个保险库要求的密钥派生强度远高于 Keevo 的默认值。"),
             systemImage: "exclamationmark.triangle.fill",

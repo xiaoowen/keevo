@@ -229,6 +229,7 @@ struct TooBigAttachmentSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("无法添加「{}」", "\(file.name)"),
             subtitle: tr("这个文件有 {}，超过了单个附件 50 MB 的上限。", "\(ByteCountFormatter.string(fromByteCount: file.size, countStyle: .file))"),
             systemImage: "exclamationmark.triangle",
@@ -254,6 +255,7 @@ struct DeleteAttachmentSheet: View {
 
     var body: some View {
         SheetScaffold(
+            focusContainer: true,
             title: tr("删除附件「{}」？", "\(name)"),
             subtitle: tr("删除后不再出现在条目中。"),
             systemImage: "trash",
