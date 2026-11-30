@@ -85,6 +85,7 @@ jobs:
             --draft $PRERELEASE --verify-tag \
             --title "Keevo $VERSION" \
             --notes-file "docs/alpha/release-notes-$VERSION.md" \
+            target/release-artifacts/Keevo-*.dmg \
             target/release-artifacts/Keevo-*.zip \
             target/release-artifacts/SHA256SUMS \
             target/release-artifacts/SHA256SUMS.sigstore.json

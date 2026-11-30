@@ -62,7 +62,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 scripts/build-macos.sh --smoke     # 构建 macOS 空壳应用并运行 Swift 端冒烟测试
 scripts/build-extension.sh --test  # 构建浏览器扩展并运行端到端测试
-scripts/package-release.sh         # 组装发布包：Keevo.app 与扩展的 zip、SHA-256（正式发布由 v* 标签触发 .github/workflows/release.yml）
+scripts/package-release.sh         # 组装发布包：Keevo.app 的磁盘映像、扩展的 zip、SHA-256（正式发布由 v* 标签触发 .github/workflows/release.yml）
 ```
 
 ### 在 Chrome 中试用扩展原型（只用演示数据）

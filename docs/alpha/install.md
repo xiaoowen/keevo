@@ -10,14 +10,14 @@ Keevo 不使用 Apple 开发者团队（[ADR-0003](../adr/0003-no-apple-develope
 
 | 文件 | 内容 |
 |---|---|
-| `Keevo-<版本>-macos.zip` | Keevo.app（含浏览器扩展用的 native host 与 `keevo` 命令行工具） |
+| `Keevo-<版本>-macos.dmg` | 磁盘映像：Keevo.app（含浏览器扩展、扩展用的 native host 与 `keevo` 命令行工具） |
 | `Keevo-<版本>-chrome-extension.zip` | Chrome 扩展。Keevo.app 中已经内置同一份扩展（见第 4 步），这个文件只用于单独查看或核对扩展 |
-| `SHA256SUMS` | 两个 zip 的 SHA-256 |
+| `SHA256SUMS` | 磁盘映像与扩展 zip 的 SHA-256 |
 | `SHA256SUMS.sigstore.json` | `SHA256SUMS` 的 Sigstore 签名 |
 
 ## 2. 核对来源与完整性
 
-发布包由本仓库的 GitHub Actions 工作流 `release.yml` 在 `v*` 标签上构建，并用 Sigstore 签名 `SHA256SUMS`。核对分两步：先确认 `SHA256SUMS` 确实来自这个工作流，再用它核对两个 zip。**只核对校验和不够**：校验和与安装包放在同一处，可以被一起替换。
+发布包由本仓库的 GitHub Actions 工作流 `release.yml` 在 `v*` 标签上构建，并用 Sigstore 签名 `SHA256SUMS`。核对分两步：先确认 `SHA256SUMS` 确实来自这个工作流，再用它核对两个安装包。**只核对校验和不够**：校验和与安装包放在同一处，可以被一起替换。
 
 安装 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)（3.0 或更新版本，发布时用 3.1.4 签名并验证），例如 `brew install cosign`。在下载文件夹中运行（把 `v0.1.0-alpha.2` 换成你下载的版本）：
 
@@ -31,13 +31,13 @@ cosign verify-blob \
 shasum -a 256 -c SHA256SUMS
 ```
 
-两条命令分别输出 `Verified OK` 与每个 zip 的 `OK` 才继续。签名身份与 issuer 必须与上面完全相同；不要接受"任意有效的 Sigstore 签名"。任何一步失败，都不要安装，请按 [SECURITY.md](../../SECURITY.md) 报告。
+两条命令分别输出 `Verified OK` 与每个安装包的 `OK` 才继续。签名身份与 issuer 必须与上面完全相同；不要接受"任意有效的 Sigstore 签名"。任何一步失败，都不要安装，请按 [SECURITY.md](../../SECURITY.md) 报告。
 
 签名只证明安装包由这个仓库的发布工作流构建，不能替代 Apple 的恶意软件检查。
 
 ## 3. 安装应用
 
-1. 解压 `Keevo-<版本>-macos.zip`，把 `Keevo.app` 拖进"应用程序"文件夹。
+1. 打开 `Keevo-<版本>-macos.dmg`，在弹出的窗口中把 `Keevo` 拖到旁边的"应用程序"文件夹上，然后在访达的边栏中推出"Keevo"磁盘映像。不要直接从磁盘映像里打开 Keevo：映像推出或 `.dmg` 被删除后应用就不见了，"允许扩展连接 Keevo"登记的位置也会失效。（0.1.0-alpha.2 及更早的版本是 zip：解压后把 `Keevo.app` 拖进"应用程序"文件夹。）
 2. 打开 Keevo。macOS 会提示无法验证开发者，选"完成"（不要选"移到废纸篓"）。
 3. 打开"系统设置 → 隐私与安全性"，滚动到"安全性"，在关于 Keevo 的提示旁点"仍要打开"，用密码或 Touch ID 确认，再在弹出的对话框中点"打开"。各版本 macOS 的文字可能略有不同，以你看到的界面为准。
 4. 之后正常打开即可，不会再提示。
