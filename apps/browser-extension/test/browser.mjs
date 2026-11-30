@@ -322,6 +322,19 @@ async function childFrame(parent, urlPart) {
 const values = (frame) => frame.eval(`[document.getElementById("u").value, document.getElementById("p").value]`);
 const filled = ["admin", "demo-local-password"];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/**
+ * 按一下 Esc。焦点在页内菜单（扩展源的 iframe）中时，菜单收到 Esc 就请内容脚本把自己这个 iframe 移除；
+ * iframe 在 Chrome 回应这次按键之前被移除时，Input.dispatchKeyEvent 永远等不到回应（本机与 CI 都遇到过：
+ * 调用 30 秒超时，而菜单其实已经关闭）。按键是否生效由调用方随后的断言（菜单关闭）检查，这里最多等 2 秒回应。
+ */
+async function pressEscape(page) {
+  for (const type of ["keyDown", "keyUp"]) {
+    const sent = page.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    sent.catch(() => undefined);
+    await Promise.race([sent.catch(() => undefined), sleep(2000)]);
+  }
+}
+
 /** 设置 KEEVO_SHOTS=<目录> 时保存截图，用于人工检查排版。 */
 async function shot(page, name) {
   if (!process.env.KEEVO_SHOTS) return;
@@ -373,8 +386,7 @@ async function shot(page, name) {
   service.stdin.write("unlock\n");
   await waitFor(() => serviceLog.includes("[test] 已解锁"), "开发服务解锁");
   await waitFor(() => menu.eval(`!!document.querySelector("button.item")`), "解锁后菜单自动显示条目");
-  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await pressEscape(page);
   await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "Esc 后菜单关闭");
   ok("菜单打开时 Keevo 已锁定：显示已锁定；在 Keevo 中解锁后菜单自动显示条目");
 }
@@ -473,8 +485,7 @@ for (const [path, what] of [
   assert.ok(box.menuTop > box.frameTop && box.menuBottom > box.frameBottom, `菜单的位置不对：${JSON.stringify(box)}`);
   await shot(page, "menu-frame-short");
   // Esc 关闭：两部分都关闭
-  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+  await pressEscape(page);
   await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length === 0`), "Esc 后菜单关闭");
   ok("矮的 iframe：菜单由顶层页面显示，可以超出 iframe，完整可见后可以使用；Esc 关闭");
 }
