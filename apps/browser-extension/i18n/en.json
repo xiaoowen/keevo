@@ -102,7 +102,7 @@
  "没有得到允许：在 Keevo 中被拒绝或超时。": "Not allowed: it was declined or timed out in Keevo.",
  "没有得到剪贴板权限，Keevo 无法在 90 秒后只清除自己写入的内容，所以没有复制。": "Without clipboard permission, Keevo can't clear only what it wrote after 90 seconds, so nothing was copied.",
  "没有得到授权：在 Keevo 中被拒绝或超时，或者这个浏览器的填充已被暂停。": "Not authorized: it was declined or timed out in Keevo, or filling is paused for this browser.",
- "没有找到 Keevo 的本机组件。请在 Keevo 的「设置 → 浏览器」中安装 Chrome 支持。": "Keevo's local component wasn't found. Install Chrome support in Keevo → Settings → Browser.",
+ "没有找到 Keevo 的本机组件。请在 Keevo 的「设置 → 浏览器」中打开「允许扩展连接 Keevo」，再重试。": "Keevo's local component was not found. In Keevo, open Settings → Browser, turn on “Allow the Extension to Connect”, and try again.",
  "没有找到可以填充的密码框。": "No password field to fill was found.",
  "没有找到可以填入的输入框。": "No field to fill was found.",
  "没有找到当前标签页。": "The current tab wasn't found.",

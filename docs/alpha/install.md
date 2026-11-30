@@ -11,7 +11,7 @@ Keevo 不使用 Apple 开发者团队（[ADR-0003](../adr/0003-no-apple-develope
 | 文件 | 内容 |
 |---|---|
 | `Keevo-<版本>-macos.zip` | Keevo.app（含浏览器扩展用的 native host 与 `keevo` 命令行工具） |
-| `Keevo-<版本>-chrome-extension.zip` | Chrome 扩展 |
+| `Keevo-<版本>-chrome-extension.zip` | Chrome 扩展。Keevo.app 中已经内置同一份扩展（见第 4 步），这个文件只用于单独查看或核对扩展 |
 | `SHA256SUMS` | 两个 zip 的 SHA-256 |
 | `SHA256SUMS.sigstore.json` | `SHA256SUMS` 的 Sigstore 签名 |
 
@@ -46,9 +46,11 @@ shasum -a 256 -c SHA256SUMS
 
 ## 4. 连接 Chrome
 
-1. 把 `Keevo-<版本>-chrome-extension.zip` 解压到一个**长期保留**的位置（例如 `~/Applications/keevo-chrome-extension`）。Chrome 从这个文件夹加载扩展，删除或移动它，扩展就会失效。
-2. 在 Chrome 中打开 `chrome://extensions`，打开右上角的"开发者模式"，点"加载已解压的扩展程序"，选择上面的文件夹。
-3. 在 Keevo 中打开"设置 → 浏览器"，确认"允许扩展连接 Keevo"已打开（首次使用时在引导中点过"安装扩展"的，这一项已经打开）。这一页在还没有配对时也列出了上面两步。
+Alpha 版的扩展还没有上架 Chrome 应用商店，以"加载已解压的扩展程序"安装。扩展内置在 Keevo.app 中，由 Keevo 放在 `~/Library/Application Support/Keevo/extension`，不需要下载、解压或保留任何文件夹。
+
+1. 在 Keevo 中打开"设置 → 浏览器"，确认"允许扩展连接 Keevo"已打开（首次使用时在引导中点过"安装扩展"的，这一项已经打开）。还没有配对时，这一页（以及首次使用的引导）列出下面两步。
+2. 在 Chrome 的地址栏打开 `chrome://extensions`，打开右上角的"开发者模式"。
+3. 把 Keevo 这一页中的"Keevo 扩展"卡片拖到 Chrome 的扩展页面上（页面出现"拖放以安装"时松开）。拖不过去时，点"在访达中显示"，再用 Chrome 的"加载已解压的扩展程序"选择那个文件夹。
 4. 点 Chrome 工具栏中的 Keevo 图标，选"与 Keevo 配对"。Keevo 中会弹出确认窗口：**核对两边显示的 6 个词完全一致**，再确认配对。
 5. 想在输入框旁显示 Keevo 图标，在扩展弹窗中打开"在输入框旁显示 Keevo 图标"，按提示允许读取和更改网站数据。不开启时，用扩展弹窗或快捷键 `⌘⇧L` 填充。
 
@@ -63,7 +65,7 @@ shasum -a 256 -c SHA256SUMS
 
 1. 按第 1、2 步下载并核对。
 2. 退出 Keevo（`⌥⌘Q`，或菜单栏图标中的"退出 Keevo"；`⌘Q` 只是退到后台），用新的 `Keevo.app` 替换旧的。第一次打开新版本时，可能需要再按第 3 步放行一次。
-3. 用新的扩展文件夹替换旧的（保持同一位置），在 `chrome://extensions` 中点 Keevo 的刷新按钮。
+3. 打开新版本的 Keevo：它会把内置的扩展更新到同一位置，并在"设置 → 浏览器"中提示。在 `chrome://extensions` 中点 Keevo 卡片上的"重新加载"。（从 0.1.0-alpha.2 或更早的版本升级、扩展是从自己解压的文件夹加载的：在"设置 → 浏览器"中点"重新安装扩展…"，按第 4 步把 Keevo 保管的这一份拖入 Chrome；Chrome 提示冲突时先移除旧的扩展，移除后需要重新配对。之后原来的文件夹可以删除。）
 4. 在"设置 → 浏览器"中确认"允许扩展连接 Keevo"是打开的（应用放在同一位置时会保持打开）。
 
 数据保存在 `~/Library/Application Support/Keevo/`，替换应用不会影响数据，浏览器的配对也会保留。

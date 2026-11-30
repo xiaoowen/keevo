@@ -56,6 +56,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$APP_SRC/.build/release/Keevo" "$APP/Contents/MacOS/Keevo"
 # 应用图标（design/build_icons.py 生成）
 cp "$APP_SRC/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# 浏览器扩展随应用包发布：Keevo 启动时放到数据目录，用户把它拖进 Chrome（BundledExtension.swift）。
+# 扩展不是代码签名意义上的嵌套代码，作为资源被应用的签名封存
+"$ROOT/scripts/build-extension.sh" >/dev/null
+cp -R "$ROOT/apps/browser-extension/dist" "$APP/Contents/Resources/chrome-extension"
 # 3. 放入已签名的 host（复制不改变签名），之后签名整个应用包，host 的签名作为嵌套代码被封存
 cp "$HOST_STAGE/keevo-native-host" "$APP/Contents/Helpers/keevo-native-host"
 cp "$HOST_STAGE/keevo" "$APP/Contents/Helpers/keevo"
@@ -123,6 +127,11 @@ CLI_INFO="$(codesign -dvvv "$APP/Contents/Helpers/keevo" 2>&1)"
 [[ "$(sed -n 's/^CDHash=//p' <<<"$CLI_INFO")" == "$CLI_CDHASH" ]] || fail "应用包内命令行工具的 cdhash 与编译进主程序的不一致"
 grep -q "$CLI_CDHASH" "$APP/Contents/MacOS/Keevo" || fail "主程序中没有编译进命令行工具的 cdhash"
 pass "命令行工具已签名并放入应用包，它的 cdhash 已编译进主程序（${CLI_CDHASH}）"
+
+BUNDLED_EXT="$APP/Contents/Resources/chrome-extension"
+[[ -f "$BUNDLED_EXT/manifest.json" && -f "$BUNDLED_EXT/background.js" && -f "$BUNDLED_EXT/wasm/keevo_wasm_bg.wasm" ]] || fail "应用包内没有浏览器扩展"
+[[ "$(python3 -I "$ROOT/scripts/extension-id.py" "$BUNDLED_EXT/manifest.json")" == "$(python3 -I "$ROOT/scripts/extension-id.py" "$ROOT/apps/browser-extension/static/manifest.json")" ]] || fail "应用包内扩展的 ID 与源码中的不一致"
+pass "浏览器扩展已放入应用包（Contents/Resources/chrome-extension），被应用的签名封存"
 
 if [[ "$VERIFY" == 1 ]]; then
   echo "进程加固实测"

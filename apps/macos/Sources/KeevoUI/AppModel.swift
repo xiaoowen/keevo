@@ -236,6 +236,8 @@ final class AppModel {
             onboardingStep = .welcome
         }
         if background {
+            // 把应用包内置的 Chrome 扩展放到固定位置（应用更新后随之覆盖）
+            BundledExtension.sync()
             observeSystemLockEvents()
             startIdleTimer()
             registerQuickAccessShortcut()

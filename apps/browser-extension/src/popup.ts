@@ -44,7 +44,7 @@ function iconButton(icon: SVGSVGElement, label: string, onClick: () => void): HT
 }
 
 const ERRORS: Record<string, string> = {
-  host_not_installed: t("没有找到 Keevo 的本机组件。请在 Keevo 的「设置 → 浏览器」中安装 Chrome 支持。"),
+  host_not_installed: t("没有找到 Keevo 的本机组件。请在 Keevo 的「设置 → 浏览器」中打开「允许扩展连接 Keevo」，再重试。"),
   service_unavailable: t("未能连接 Keevo。请确认 Keevo 正在运行。"),
   disconnected: t("与 Keevo 的连接已断开。"),
   not_paired: t("Keevo 不认识这个浏览器了，请重新配对。"),

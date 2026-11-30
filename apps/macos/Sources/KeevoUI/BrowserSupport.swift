@@ -538,28 +538,84 @@ enum NativeHostManifest {
     }
 }
 
-/// 安装 Chrome 扩展的三步（设计稿"Alpha 安装后的问题"）：Alpha 版的扩展没有上架 Chrome 应用商店，从发布页下载后以
-/// "加载已解压的扩展程序"安装（docs/alpha/install.md §4）。引导与"设置 → 浏览器"共用。
+/// 安装 Chrome 扩展的三步（设计稿"macOS · 安装 Chrome 扩展（拖放）"）：Alpha 版的扩展没有上架 Chrome 应用商店，
+/// 以"加载已解压的扩展程序"安装。扩展文件夹由 Keevo 保管（`BundledExtension`），用户把它拖到 Chrome 的扩展页面上，
+/// 不需要下载、解压或挑选文件夹（docs/alpha/install.md §4）。引导与"设置 → 浏览器"共用。
 struct ChromeExtensionSteps: View {
     @ViewState private var copied = false
-
-    /// 这个版本的发布页：扩展与应用同一个版本。
-    static var releaseURL: URL? {
-        URL(string: "https://github.com/\(UpdateChecker.repository)/releases/tag/v\(keevoVersion())")
-    }
+    @ViewState private var folder = BundledExtension.installed
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            step(1, tr("从发布页下载 {}，解压到长期保留的位置（例如\"应用程序\"文件夹旁）。Chrome 从这个文件夹加载扩展，删除或移动它，扩展就会失效。", "Keevo-\(keevoVersion())-chrome-extension.zip")) {
-                if let url = Self.releaseURL {
-                    Button(tr("打开发布页")) { NSWorkspace.shared.open(url) }.buttonStyle(.kvLink)
-                }
-            }
-            step(2, tr("在 Chrome 中打开 chrome://extensions，打开右上角的\"开发者模式\"，点\"加载已解压的扩展程序\"，选择解压后的文件夹。")) {
+        VStack(alignment: .leading, spacing: 14) {
+            step(1, tr("在 Chrome 的地址栏打开 chrome://extensions，打开右上角的\"开发者模式\"。")) {
                 Button(copied ? tr("已复制") : tr("复制地址")) { copyAddress() }.buttonStyle(.kvLink)
             }
+            if let folder {
+                step(2, tr("把下面的 Keevo 扩展拖到 Chrome 的扩展页面上。")) {
+                    dragTile(folder)
+                    HStack(spacing: 0) {
+                        Text(tr("拖不过去？"))
+                        Button(tr("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                            .buttonStyle(.kvLink)
+                            .padding(.horizontal, 2)
+                        Text(tr("，再点 Chrome 的\"加载已解压的扩展程序\"选择它。"))
+                    }
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                // 从源码运行（scripts/build-macos.sh）：应用包里没有扩展
+                step(2, tr("这个 Keevo 不是打包的应用，没有内置扩展。运行 scripts/build-extension.sh，再在 Chrome 的扩展页面点\"加载已解压的扩展程序\"，选择 apps/browser-extension/dist。")) { EmptyView() }
+            }
             step(3, tr("点 Chrome 工具栏中的 Keevo 图标，选\"与 Keevo 配对\"，核对两边的 6 个词。")) { EmptyView() }
+            if folder != nil {
+                Text(tr("扩展由 Keevo 保管，随 Keevo 一起更新，不需要下载或保留任何文件夹。"))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .onAppear { folder = BundledExtension.installed }
+    }
+
+    /// 可以拖出去的扩展：拖动的内容是扩展文件夹本身，Chrome 的扩展页面接到后按"加载已解压的扩展程序"处理。
+    private func dragTile(_ folder: URL) -> some View {
+        HStack(spacing: KV.Space.s3) {
+            BrandLogo(size: 40)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tr("Keevo 扩展")).font(KV.Typography.bodyStrong).foregroundStyle(KV.Colors.fgPrimary)
+                Text(tr("版本 {} · 拖到 Chrome 中", BundledExtension.version ?? keevoVersion()))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "hand.draw")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(KV.Colors.fgTertiary)
+                .accessibilityHidden(true)
+        }
+        .padding(.horizontal, KV.Space.s3)
+        .padding(.vertical, 10)
+        .background(KV.Colors.bgSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(KV.Colors.borderControl, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onDrag {
+            NSItemProvider(object: folder as NSURL)
+        } preview: {
+            HStack(spacing: KV.Space.s2) {
+                BrandLogo(size: 32)
+                Text(tr("Keevo 扩展")).font(KV.Typography.bodyStrong).foregroundStyle(KV.Colors.fgPrimary)
+            }
+            .padding(KV.Space.s2)
+            .background(KV.Colors.bgRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .help(tr("拖到 Chrome 的扩展页面（chrome://extensions）上"))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(tr("不能拖动时，用下面的\"在访达中显示\""))
     }
 
     private func step<Action: View>(_ n: Int, _ text: String, @ViewBuilder action: () -> Action) -> some View {
@@ -604,6 +660,8 @@ struct BrowserSettings: View {
     @ViewState private var revoking: BrowserPairing?
     @ViewState private var installMessage: String?
     @ViewState private var installed = NativeHostManifest.installed
+    @AppStorage(BundledExtension.reloadNoticeKey) private var reloadNotice = ""
+    @ViewState private var showingSteps = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: KV.Space.s5) {
@@ -630,13 +688,28 @@ struct BrowserSettings: View {
             if let error = model.browserServiceError {
                 Banner(kind: .warning, message: tr("浏览器服务没有启动：{}", "\(error)"))
             }
-            // 配对之后收起
-            if model.phase == .unlocked, model.chromePairings.isEmpty {
-                SettingsSection(title: tr("安装 Chrome 扩展")) {
-                    ChromeExtensionSteps()
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            // Keevo 更新时覆盖了扩展文件：Chrome 不会自己重新加载（Keevo 看不到 Chrome 中实际加载的版本，由用户关掉提示）
+            if !reloadNotice.isEmpty, model.phase == .unlocked, !model.chromePairings.isEmpty {
+                VStack(alignment: .leading, spacing: KV.Space.s1) {
+                    Banner(kind: .info, message: tr("扩展已随 Keevo 更新到 {}。请在 Chrome 的 chrome://extensions 中点 Keevo 卡片上的\"重新加载\"。", reloadNotice))
+                    Button(tr("知道了")) { reloadNotice = "" }.buttonStyle(.kvLink)
+                }
+            }
+            // 配对之后收起；仍可以展开（换一台浏览器、或把从自己解压的文件夹加载的旧扩展换成 Keevo 保管的这一份）
+            if model.phase == .unlocked {
+                if model.chromePairings.isEmpty || showingSteps {
+                    // 本机通道没有登记时，扩展装好了也连不上（配对时提示"没有找到 Keevo 的本机组件"）
+                    if !installed {
+                        Banner(kind: .warning, message: tr("扩展要经本机通道才能连接 Keevo。请先打开上面的\"允许扩展连接 Keevo\"，否则配对时会提示没有找到 Keevo 的本机组件。"))
+                    }
+                    SettingsSection(title: tr("安装 Chrome 扩展")) {
+                        ChromeExtensionSteps()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Button(tr("重新安装扩展…")) { showingSteps = true }.buttonStyle(.kvLink)
                 }
             }
             SettingsSection(title: tr("已配对的扩展")) {
