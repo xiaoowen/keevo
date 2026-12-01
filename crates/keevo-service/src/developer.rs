@@ -79,6 +79,11 @@ pub trait DeveloperPrompt: Send + Sync {
     }
     /// CLI 执行了 `keevo lock`：保险库已锁定，Keevo.app 应切到锁屏。
     fn locked_by_cli(&self) {}
+    /// 命令行工具取用了这些条目的值（`keevo read`、`keevo run`、`keevo inject`）：条目详情的"最近授权"。
+    /// `items` 是条目 ID（十六进制），已去重。
+    fn cli_used(&self, origin: &Origin, items: &[String]) {
+        let _ = (origin, items);
+    }
 }
 
 /// 一次授权。

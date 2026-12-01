@@ -160,6 +160,8 @@ final class AppModel {
     var unlockWaiter: UnlockWaiter?
     /// 最近的 SSH 签名（只在内存中，锁定时清空）：让每次使用都可见，包括"解锁期间自动"的密钥。
     var recentSshUse: [SshUseRecord] = []
+    /// 条目 ID → 最近一次经命令行或 SSH Agent 取用（条目详情的"最近授权"）。只在内存中，锁定时清空。
+    var recentItemUse: [String: ItemUseRecord] = [:]
     /// SSH Agent 是否开启（记在本机，默认关闭，spec/ssh-agent.md §1）。
     var sshAgentEnabled: Bool {
         didSet { UserDefaults.standard.set(sshAgentEnabled, forKey: Self.sshAgentKey) }
@@ -493,6 +495,7 @@ final class AppModel {
         sshKeys = []
         cliSessions = []
         recentSshUse = []
+        recentItemUse = [:]
         browserPairings = []
         browserAuthorizations = [:]
         browserDialog = nil

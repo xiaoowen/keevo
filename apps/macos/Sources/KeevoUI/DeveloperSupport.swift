@@ -40,6 +40,24 @@ struct SshUseRecord: Identifiable {
     let source: String
 }
 
+/// 某个条目最近一次经命令行或 SSH Agent 取用（条目详情的"最近授权"）。
+struct ItemUseRecord: Equatable {
+    let date: Date
+    /// 发起的应用，如 iTerm；取不到时是父进程的名称。
+    let app: String
+    /// 命令，如 `keevo run -- npm run dev`、`git push`。
+    let command: String
+    /// 经转发的 agent 连接。
+    var forwarded = false
+
+    init(date: Date = Date(), origin: RequestOrigin, forwarded: Bool = false) {
+        self.date = date
+        app = origin.app ?? origin.parentName
+        command = origin.parentCommand ?? origin.command
+        self.forwarded = forwarded
+    }
+}
+
 /// 一次终端会话授权（spec/cli.md §5）。
 struct CliAuthorizationRequest: Identifiable {
     let id = UUID()
@@ -99,6 +117,7 @@ final class DeveloperPromptBridge: DeveloperPrompt, @unchecked Sendable {
                 .joined(separator: " · ")
             model.recentSshUse.insert(SshUseRecord(date: Date(), keyTitle: request.keyTitle, source: source), at: 0)
             if model.recentSshUse.count > 20 { model.recentSshUse.removeLast(model.recentSshUse.count - 20) }
+            model.recentItemUse[request.itemId] = ItemUseRecord(origin: request.origin, forwarded: request.forwarded)
             // 解锁期间自动签名的密钥：给出一个短暂提示，让每次使用都可见
             if request.policy == "unlocked" {
                 model.showToast(tr("已用「{}」签名（{}）", "\(request.keyTitle)", "\(request.origin.app ?? request.origin.parentName)"))
@@ -109,6 +128,14 @@ final class DeveloperPromptBridge: DeveloperPrompt, @unchecked Sendable {
     func lockedByCli() {
         DispatchQueue.main.async { [weak self] in
             self?.model?.lock()
+        }
+    }
+
+    func cliUsed(origin: RequestOrigin, itemIds: [String]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let model = self?.model, model.phase == .unlocked else { return }
+            let record = ItemUseRecord(origin: origin)
+            for id in itemIds { model.recentItemUse[id] = record }
         }
     }
 }
@@ -228,6 +255,11 @@ extension AppModel {
         case "multiple": tr("这个条目中有多个私钥字段，Agent 不知道用哪一个。请删除多余的。")
         default: tr("无法识别的私钥。请粘贴以 -----BEGIN OPENSSH PRIVATE KEY----- 开头的完整内容。")
         }
+    }
+
+    /// 字段的 `keevo://` 引用；生成不出来时为 `nil`。
+    func secretReference(itemId: String, fieldId: String, kvKey: String?) -> String? {
+        try? vault?.secretReference(itemId: itemId, fieldId: fieldId, kvKey: kvKey)
     }
 
     /// 复制字段的 `keevo://` 引用（spec/secret-refs.md §5）。引用不含秘密，按普通文本复制。
@@ -535,6 +567,10 @@ struct SshKeyAgentCard: View {
                             PolicyPicker(key: key)
                         }
                     } actions: {}
+                    if key.problem == nil, model.sshAgent?.running ?? false {
+                        CardRowDivider()
+                        RecentUseRow(itemId: itemId)
+                    }
                     if key.problem == nil, !(model.sshAgent?.running ?? false) {
                         CardRowDivider()
                         CardRow(label: "") {
@@ -581,6 +617,158 @@ struct SshKeyAgentCard: View {
         } message: {
             Text(tr("旧的私钥会留在这个条目的历史中。已添加了旧公钥的服务器（如 GitHub）需要换成新的公钥。"))
         }
+    }
+}
+
+/// "最近授权"一行（设计稿"macOS · 开发者条目详情"）：最近一次是哪个应用、什么命令、什么时候取用了这个条目。
+/// 记录只在内存中，锁定时清空。
+struct RecentUseRow: View {
+    @Environment(AppModel.self) private var model
+    let itemId: String
+
+    var body: some View {
+        CardRow(label: tr("最近授权")) {
+            if let use = model.recentItemUse[itemId] {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(use.app).font(KV.Typography.body.weight(.medium))
+                    Text("·").foregroundStyle(KV.Colors.fgSecondary)
+                    Text(use.command)
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if use.forwarded {
+                        Text(tr("转发"))
+                            .font(KV.Typography.caption)
+                            .foregroundStyle(KV.Colors.statusWarningFg)
+                            .padding(.horizontal, 6)
+                            .overlay(Capsule().stroke(KV.Colors.statusWarningFg, lineWidth: 1))
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            } else {
+                Text(tr("这次解锁后还没有使用过"))
+                    .font(KV.Typography.body)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+            }
+        } actions: {
+            if let use = model.recentItemUse[itemId] {
+                Text(use.date.formatted(.relative(presentation: .named)))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+            }
+        }
+    }
+}
+
+/// 一个环境变量与它指向的字段。
+struct TerminalVariable: Equatable {
+    let name: String
+    let fieldId: String
+    let kvKey: String?
+}
+
+/// "在终端中使用"（设计稿"macOS · 开发者条目详情"，docs/ux.md §3.7）：只含引用的 `.env.keevo` 与 `keevo run`
+/// 命令，各带复制；下面是"最近授权"。引用不含秘密，可以提交到 git。
+struct TerminalUsageSection: View {
+    @Environment(AppModel.self) private var model
+    let itemId: String
+    let variables: [TerminalVariable]
+    @ViewState private var lines: [String] = []
+
+    private static let command = "keevo run --env-file .env.keevo -- "
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: KV.Space.s2) {
+            HStack(alignment: .firstTextBaseline) {
+                GroupTitle(text: tr("在终端中使用"))
+                Spacer()
+                Text(tr("下面只有引用，没有秘密，可以提交到 git"))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+            }
+            KVCard {
+                if !lines.isEmpty {
+                    codeHeader(".env.keevo", monospaced: true) { lines.joined(separator: "\n") + "\n" }
+                    code(lines.joined(separator: "\n"))
+                    CardRowDivider()
+                    codeHeader(tr("运行"), monospaced: false) { Self.command }
+                    code("$ " + Self.command + tr("你的命令"))
+                    CardRowDivider()
+                }
+                RecentUseRow(itemId: itemId)
+            }
+            if model.bundledCliURL != nil, !Self.cliInstalled {
+                Text(tr("还没有安装命令行工具：在「设置 → 开发者」中安装。"))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+                    .padding(.horizontal, 14)
+            }
+        }
+        .task(id: variables) {
+            lines = variables.compactMap { v in
+                model.secretReference(itemId: itemId, fieldId: v.fieldId, kvKey: v.kvKey).map { "\(v.name)=\($0)" }
+            }
+        }
+    }
+
+    private func codeHeader(_ title: String, monospaced: Bool, text: @escaping () -> String) -> some View {
+        HStack {
+            Text(title)
+                .font(monospaced ? .system(size: 12, design: .monospaced) : KV.Typography.footnote)
+                .foregroundStyle(KV.Colors.fgSecondary)
+            Spacer()
+            // 引用与命令都不是秘密：按普通文本复制，不安排自动清除
+            IconButton(systemImage: "doc.on.doc", label: tr("复制{}", "\(title)")) {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text(), forType: .string)
+                model.showToast(tr("已复制"))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+    }
+
+    private func code(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, design: .monospaced))
+            .textSelection(.enabled)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
+    }
+
+    /// ~/.local/bin 中有没有 keevo（"设置 → 开发者"中安装的软链）。
+    private static var cliInstalled: Bool {
+        FileManager.default.fileExists(
+            atPath: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/keevo").path
+        )
+    }
+
+    /// 环境变量名：字段名中的字母与数字转成大写，其余换成下划线；得不到合法的名字时用 `fallback`。
+    static func variableName(_ label: String, fallback: String) -> String {
+        let mapped = label.unicodeScalars.map { s -> Character in
+            s.isASCII && (CharacterSet.alphanumerics.contains(s)) ? Character(String(s).uppercased()) : "_"
+        }
+        let name = String(mapped).split(separator: "_", omittingEmptySubsequences: true).joined(separator: "_")
+        guard let first = name.first, first.isLetter else { return fallback }
+        return name
+    }
+
+    /// API 凭证、数据库凭证等条目：每个隐藏的字段一个变量。
+    static func variables(for fields: [FieldEntry]) -> [TerminalVariable] {
+        var used = Set<String>()
+        return fields.filter { $0.concealed && $0.kind != "kv_list" && $0.kind != "attachment" && $0.kind != "ssh_private_key" }
+            .enumerated()
+            .map { index, field in
+                var name = variableName(field.label, fallback: index == 0 ? "SECRET" : "SECRET_\(index + 1)")
+                while used.contains(name) { name += "_2" }
+                used.insert(name)
+                return TerminalVariable(name: name, fieldId: field.id, kvKey: nil)
+            }
     }
 }
 

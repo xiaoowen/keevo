@@ -721,6 +721,13 @@ struct EnvironmentView: View {
                         }
                     }
                 }
+                // 这个环境的变量在终端中怎么用（设计稿"macOS · 开发者条目详情"）
+                if let kv = current.fields.first(where: { $0.kind == "kv_list" }), !kv.kv.isEmpty {
+                    TerminalUsageSection(
+                        itemId: itemId,
+                        variables: kv.kv.map { TerminalVariable(name: $0.key, fieldId: kv.id, kvKey: $0.key) }
+                    )
+                }
             }
         }
     }

@@ -95,6 +95,14 @@ public enum Snapshots {
         _ = await model.addAttachments(itemId: ids.database, urls: [pem, png])
         model.reloadAfterBrowserWrite()
 
+        // 条目详情的"最近授权"：示例记录（真实记录来自命令行服务与 SSH Agent）
+        model.recentItemUse[ids.environment] = ItemUseRecord(
+            date: Date().addingTimeInterval(-180),
+            origin: RequestOrigin(
+                app: "iTerm", command: "keevo run --env-file .env.keevo -- npm run dev", parentName: "zsh",
+                parentCommand: nil, inTerminal: true
+            )
+        )
         let main = CGSize(width: 1200, height: 760)
         await shooter.shoot("main-login", size: main) { MainView(initialItem: ids.login) }
         await shooter.shoot("main-ssh", size: main) { MainView(initialSidebar: .type("ssh_key"), initialItem: ids.ssh) }

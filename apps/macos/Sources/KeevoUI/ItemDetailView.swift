@@ -168,6 +168,10 @@ struct ItemDetailView: View {
             if d.itemType == "ssh_key", !d.trashed {
                 SshKeyAgentCard(itemId: d.id)
             }
+            if d.itemType == "api_credential" || d.itemType == "database", !d.trashed {
+                let variables = TerminalUsageSection.variables(for: d.fields)
+                if !variables.isEmpty { TerminalUsageSection(itemId: d.id, variables: variables) }
+            }
             if !d.trashed {
                 ItemSecuritySection(itemId: d.id, info: security) { editing = true }
             }

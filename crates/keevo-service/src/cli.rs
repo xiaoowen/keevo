@@ -215,7 +215,17 @@ impl CliService {
         }
         let mut vault = self.dev.vault();
         match request {
-            Request::Resolve { refs, .. } => resolve(id, &mut vault, refs),
+            Request::Resolve { refs, .. } => {
+                let mut used = Vec::new();
+                let reply = resolve(id, &mut vault, refs, &mut used);
+                drop(vault);
+                // 让每次取用都可见：告诉 Keevo.app 哪个终端取用了哪些条目（条目详情的"最近授权"）
+                if !used.is_empty() {
+                    let ids: Vec<String> = used.iter().map(Id128::to_hex).collect();
+                    self.dev.prompt.cli_used(origin, &ids);
+                }
+                reply
+            }
             Request::Items {
                 vault: v, query, ..
             } => items(id, &vault, v.as_deref(), query.as_deref()),
@@ -241,12 +251,12 @@ impl CliService {
     }
 }
 
-fn resolve(id: u32, vault: &mut Vault, refs: &[String]) -> Reply {
+/// 解析引用。取用了的条目（去重）放进 `used`。
+fn resolve(id: u32, vault: &mut Vault, refs: &[String], used: &mut Vec<Id128>) -> Reply {
     if refs.is_empty() || refs.len() > MAX_REFS {
         return Err(Failure::new("bad_request", "refs 应有 1–256 个"));
     }
     let now = now_ms();
-    let mut used = Vec::new();
     let mut values: Vec<ResolvedValue> = refs
         .iter()
         .map(
@@ -270,7 +280,7 @@ fn resolve(id: u32, vault: &mut Vault, refs: &[String]) -> Reply {
     // 取用了的条目各记一次使用（列表排序）；同一次请求中引用同一条目的多个字段只算一次
     used.sort_unstable();
     used.dedup();
-    crate::backend::record_uses(vault, &used);
+    crate::backend::record_uses(vault, used);
     let reply = ok(
         id,
         &ResolveResult {

@@ -40,6 +40,7 @@ struct TestPrompt {
     ssh: AtomicUsize,
     unlock: AtomicUsize,
     last_ssh: Mutex<Option<SshRequest>>,
+    cli_used: Mutex<Vec<Vec<String>>>,
 }
 
 impl DeveloperPrompt for TestPrompt {
@@ -55,6 +56,10 @@ impl DeveloperPrompt for TestPrompt {
         self.ssh.fetch_add(1, Ordering::SeqCst);
         *self.last_ssh.lock().unwrap() = Some(request.clone());
         self.accept.load(Ordering::SeqCst)
+    }
+    fn cli_used(&self, origin: &Origin, items: &[String]) {
+        assert_eq!(origin.pid, std::process::id());
+        self.cli_used.lock().unwrap().push(items.to_vec());
     }
 }
 
@@ -177,6 +182,13 @@ fn cli_sessions_are_authorized_once_and_reads_work() {
     assert_eq!(r.values[0].value.as_deref(), Some("correct horse"));
     assert_eq!(r.values[1].error.as_deref(), Some("bad_ref"));
     assert_eq!(env.prompt.cli.load(Ordering::SeqCst), 1);
+    // 取用了的条目告诉 Keevo.app（条目详情的"最近授权"）：只有解析成功的那一个
+    {
+        let used = env.prompt.cli_used.lock().unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].len(), 1);
+        assert_eq!(used[0][0].len(), 32);
+    }
 
     // 同一个进程的另一个连接属于同一会话：不再询问
     let mut c2 = Client::connect(&path);

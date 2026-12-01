@@ -32,6 +32,8 @@ final class AutoDeveloperPrompt: DeveloperPrompt, @unchecked Sendable {
     func sshSigned(request: SshSignRequest) { emit("ssh_signed \(request.keyTitle)") }
 
     func lockedByCli() { emit("locked_by_cli") }
+
+    func cliUsed(origin: RequestOrigin, itemIds: [String]) { emit("cli_used \(itemIds.count)") }
 }
 
 func runDeveloperServiceIfRequested() -> Int32? {

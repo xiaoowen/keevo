@@ -94,6 +94,8 @@ pub trait DeveloperPrompt: Send + Sync {
     fn ssh_signed(&self, request: SshSignRequest);
     /// `keevo lock`：保险库已锁定，切到锁屏。
     fn locked_by_cli(&self);
+    /// 命令行工具取用了这些条目的值（条目详情的"最近授权"）。`item_ids` 是条目 ID（十六进制）。
+    fn cli_used(&self, origin: RequestOrigin, item_ids: Vec<String>);
 }
 
 struct PromptAdapter(Arc<dyn DeveloperPrompt>);
@@ -128,6 +130,9 @@ impl ServicePrompt for PromptAdapter {
     }
     fn locked_by_cli(&self) {
         self.0.locked_by_cli();
+    }
+    fn cli_used(&self, origin: &Origin, items: &[String]) {
+        self.0.cli_used(origin.into(), items.to_vec());
     }
 }
 
