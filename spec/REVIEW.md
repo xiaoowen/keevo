@@ -6,8 +6,91 @@
 - **已完成的评审**：2026-11-18 的四轮模型评审，报告与处理记录都在 [docs/reviews/](../docs/reviews/)。其中的发现都已处理；欢迎你检验这些修复是否正确，但不必重复报告原问题
 - **预计时间**：核心部分（§3 的必读项）约 1 天；全部约 2–3 天
 - **请在反馈中注明你评审时的提交哈希**（`git rev-parse HEAD`）
+- **每一轮的范围**：见 §0（当前一轮）与 §0.1（上一轮，已完成）
 
-## 0. 第五轮评审（2026-11-20）：M1.5 新增的草案格式
+## 0. 第六轮评审（2026-12-01）：浏览器协议 v2–v4、导出文件第 2 版与开发者功能的三份规范
+
+这一轮评审尚未冻结的协议与格式，目标是判断能否冻结。评审通过、处理完发现后，它们并入[冻结清单](README.md)。
+
+- **此前没有评审过**：浏览器协议 v2–v4（M1.3 起陆续加入，前四轮只覆盖 v1）、[secret-refs.md](secret-refs.md)、[cli.md](cli.md)、[ssh-agent.md](ssh-agent.md)（第五轮只看了 §4.1 策略的存放）。导出文件第 2 版是 2026-12-01 新增的。
+- **没有预审**：这一轮没有先用 Claude 子代理预审，请按当前版本直接评审。
+- **评审提交**：以作者交给你的提交为准，开始前用 `git rev-parse HEAD` 确认，并写进报告。
+- §1–§7 的背景、威胁模型、严重程度与反馈方式仍然适用；§4、§5 是 1.0 冻结时的内容，已知问题以 [docs/roadmap.md](../docs/roadmap.md) 与本节的"不必报告"为准。
+
+| 对象 | 规范 | 实现与测试 | 优先级 |
+|---|---|---|---|
+| 协议 v2：保存与更新 | [ipc.md](ipc.md) §5.5、§6 | `crates/keevo-ipc/src/service.rs`（`prepare_write`、`resolve_write`）、`crates/keevo-service/src/write.rs`、`pairing.rs`（频率限制、授权记录） | **必读** |
+| 协议 v3：搜索、打开、解锁 | ipc.md §5.6 | `service.rs`（`Search`、`Open`、`Unlock`，`search_allowed`、`attention_gate`）、`crates/keevo-service/src/server.rs`（`AuthorizeSearch`） | **必读** |
+| 协议 v4：上次使用、相似域名、最近使用 | ipc.md §5.7 | `service.rs`（`candidates_reply`、`recent_reply`）、`crates/keevo-service/src/backend.rs`（排序、`lookalike`、`recent`）、`crates/keevo-site/src/lookalike.rs`（含 punycode 解码）、`crates/keevo-core/src/vault/stats.rs`；`crates/keevo-ipc/src/tests.rs` 的 `v4_*` | **必读** |
+| 锁定事件推送 | ipc.md §5.4、§5.6"配合" | `server.rs`（`Slot`、`push_lock_state`、`push_pending`）、`crates/keevo-ffi/src/lib.rs`（`lock`、`after_unlock`） | 推荐 |
+| 导出文件第 2 版（带附件） | [export.md](export.md) §6 | `crates/keevo-crypto/src/export.rs`（`seal_export_v2`、`split_v2`、`open_export_v2`）、`crates/keevo-core/src/export.rs`、`import/keevo.rs`（`take_attachment`）、`vault.rs` 的 `import_items`；独立实现 `spec/reference/generate_vectors.py` 与向量 `spec/test-vectors/export-v2.json`；模糊测试 `export_open` | **必读** |
+| 密钥引用 | [secret-refs.md](secret-refs.md) 0.1 | `crates/keevo-core/src/secret_ref.rs`；模糊测试 `secret_ref_parse` | **必读** |
+| 命令行协议与会话授权 | [cli.md](cli.md) 0.3 | `crates/keevo-ipc/src/cli.rs`、`crates/keevo-service/src/cli.rs`、`origin.rs`、`developer.rs`；`crates/keevo-cli/src`（`run.rs`、`mask.rs`）；测试 `crates/keevo-cli/tests/cli.rs`、`crates/keevo-service/tests/developer.rs` | **必读** |
+| SSH Agent | [ssh-agent.md](ssh-agent.md) 0.5 | `crates/keevo-ssh/src`（`wire.rs`、`agent.rs`、`key.rs`）、`crates/keevo-service/src/agent.rs`、`crates/keevo-core/src/vault.rs`（策略）；模糊测试 `ssh_agent_request`、`ssh_private_key_parse` | **必读** |
+| 扩展一侧的约定 | ipc.md §5.5–§5.7 的"扩展的约定"、[docs/security.md](../docs/security.md) §12 | `apps/browser-extension/src`（`background.ts`、`content.ts`、`menu.ts`、`shared.ts`、`popup.ts`）；`apps/browser-extension/test/browser.mjs`、`corpus.mjs` | 推荐 |
+
+**这一轮最希望你回答的问题**（成立 / 不成立 / 有条件成立，并说明理由）：
+
+**浏览器协议**
+
+- **IP1 降级**：v4 的相似域名提示是一项安全提示。`unsupported_version` 是握手之前、未经认证的控制帧，扩展收到后降一级重连，直到 Service Worker 重启。在 §1 的威胁模型内，谁能让扩展停在 v3 或更低的版本？版本写进 Noise prologue 是否足以防止降级？
+- **IP2 写操作**：`save` 不需要确认、同一配对 10 分钟内最多 5 个，保存后自动为该站点授权；`update` 每次在原生界面确认，等待期间一次一个。冒用配对的攻击者借 `save` 能做到什么（例如种入自己的账户，或借自动授权取回什么）？`update` 的结果是否泄露旧密码的任何信息？
+- **IP3 不需要授权的查询**：`candidates` 不需要用户允许。v4 起它多了 `last_used`（几个账户中最近使用的是哪个；使用记录也包括在 Keevo 中复制、命令行取用与 SSH 签名）与 `lookalike`（不匹配的网址最像哪个保存过的网站）。相对 v3，冒用配对者枚举用户账户的能力增加了多少？例如一次查询覆盖一类相似域名，或借 `last_used` 推断使用习惯。§5.2 的频率限制（10 分钟内 60 个不同站点）是否仍然够用？
+- **IP4 `recent` 复用搜索的允许**：只在这次解锁后允许过 `search` 时回答，从不另外询问。它给出的"最近使用的 5 个登录"（含顺序）是否超出了搜索已能得到的信息？
+- **IP5 相似域名的判断**：只比较可注册域名；嵌入子域名 > 形近（punycode 解出后归一同形字）> 只差一处；保存的域名第一个标签少于 4 个字符时不做后两种；只差公共后缀不算。它是提示，不是边界。请判断误报与漏报是否在可接受的范围，并检查 punycode 解码与各项上限：恶意的主机名能否导致 panic 或过量计算？
+- **IP6 事件推送的并发**：处理线程从处理一帧到发完输出一直持有连接的锁；推送方只尝试加锁，拿不到时置位 `pending`，由持有者放开后补发。是否存在 Noise 的发送计数与写入顺序不一致、死锁、事件永久丢失，或锁定之后仍发出 `unlocked` 的路径？
+- **IP7 扩展的约定**（推荐）：页内菜单的"搜索全部条目…"经 `storage.session` 中一次性的意图（30 秒）打开弹窗；新密码框旁的"生成密码"只填锚点所在的表单，在跨站 iframe 中不填；网址像保存过的网站时不提示保存、不能新建登录。网页能否滥用这些，例如把弹窗引到某个状态，或把生成的密码引到不该去的字段？
+
+**导出文件第 2 版**
+
+- **EX1 分段与 AAD**：每段的 AAD 为 文件头 ‖ 种类 ‖ 序号 ‖ 最后一段标记，nonce 各自随机，HKDF 的 `info` 与第 1 版不同。没有导出密码的攻击者能否调换、删去、截断、追加、跨文件拼接段，或改动长度字段而不被发现？
+- **EX2 清单与块的对应**：块按清单中附件出现的顺序、按 `size` 分配；每个附件核对每块长度、总长度与 SHA-256；任何不符整次导入失败。是否有让附件内容挂到错误的条目、或只导入一部分的路径？写出方为没有承诺的旧附件在导出时现算 SHA-256，是否合适？
+- **EX3 版本的选择**：没有附件时仍写第 1 版；清单的 `version` 必须与文件的版本一致；明文 JSON 没有第 2 版；第 1 版中带 `attachment` 成员即拒绝。这些规则是否严密？旧版读取方遇到第 2 版的行为是否正确？
+- **EX4 资源**：派生密钥之前先按长度切段；段数只受文件大小（512 MiB）约束，最小的段 45 字节。恶意文件能否造成过量的内存或 CPU，例如大量极小的段，或接近 256 MiB 的清单再加块？§6.4"峰值约为文件三倍"的估计是否成立？
+- **EX5 导入的原子性与撤销**：附件与条目在同一个事务中写入；带附件的条目不算重复；撤销导入时进入最近删除。是否有附件残留或丢失的路径？
+
+**密钥引用**
+
+- **SR1 歧义与优先级**：ID > 完全相同（NFC）> 忽略大小写，第一步有结果就停。"歧义即报错"是否因此打了折扣？例如引用 `keevo://个人/github.com/密码` 原本按忽略大小写命中标题为 `GitHub.com` 的条目，之后冒用配对的攻击者经协议 v2 的 `save`（标题是主机名）、或一次导入，新增了标题恰为 `github.com` 的条目，引用就悄悄改指新条目，`keevo run` 注入的是攻击者的密码。标题恰好是 32 位十六进制、等于另一条目的 ID 时呢？应该怎样修改？
+- **SR2 语法与解码**：百分号解码、控制字符、长度上限、段数、`profile` 与第 4 段互斥。是否有两种写法解析到不同的目标，或生成（§5）与解析不互逆的情况？
+- **SR3 连接串**：用户名、密码、数据库名百分号编码，主机与"连接参数"原样拼接。保险库中的字段值能否改变生成的 URI 的结构，例如主机中含 `@`、`/`、`?`、`#`，或在参数中追加 `sslmode=disable`？这算不算问题，应该编码还是拒绝？
+
+**命令行**
+
+- **CL1 会话授权的范围**：授权按终端会话，而不是按引用或命令。`keevo run -- npm run dev` 的子进程（包括依赖的安装脚本）与 CLI 在同一个会话中，可以不经确认读取整个保险库（`keevo item get --reveal`）。这个范围是否可以接受？是否应该收窄，例如只允许 `.env.keevo` 中的引用、按命令授权，或把 `resolve` 与读取任意条目分开授权？
+- **CL2 会话键**：由内核读取对端进程，有终端时为（终端设备，最早使用同一终端的祖先的 pid 与启动时间），没有终端时为父进程。同用户进程能否加入一个已经授权的会话，例如打开同一个 tty、让自己成为那个祖先的后代，或利用读取 audit token 与读取进程表之间的竞态？pid 复用与启动时间的比较是否严密？
+- **CL3 确认界面的打扰**：同一时间只显示一个确认，拒绝后同一会话 10 秒内直接 `denied`。恶意进程能否不断换会话弹窗、诱使用户误点？`lock` 不需要授权，任何同用户进程都能锁定 Keevo，是否需要限制？
+- **CL4 输出**：`read` 输出到终端时要求 `--reveal`；`inject` 写出的文件为 0600，覆盖要求 `--force`；遮蔽不是安全边界（已写明）。还有没有让秘密意外落盘、进入 shell 历史或日志的路径？
+
+**SSH Agent**
+
+- **SA1 消息解析**：单条消息上限 256 KiB；多余字节、长度越界与不支持的请求一律失败。能否构造导致 panic、过量内存或状态错乱的输入？
+- **SA2 转发与 session-bind**：Ed25519 主机密钥验证签名；其他算法记为"未验证"，只用于显示；一个连接上收到 `is_forwarding` 为真的绑定之后逐次确认。不发送 session-bind 的客户端（旧版 OpenSSH 或其他实现）会怎样？转发能否不被识别，从而按 `session` 或 `unlocked` 策略静默签名？
+- **SA3 来源会话**：没有终端时，SSH 的会话是"最近的应用祖先"，CLI 是父进程（cli.md §5，实现中有意不同）。同一个应用（例如编辑器）下的所有后台进程因此共用一次确认。这个差异是否合理？
+- **SA4 策略**：`unlocked` 在解锁期间对任何同用户进程自动签名，只记录与提示。界面与文档对它的风险说明是否足够？第五轮 L4、C5、M3 对策略存放的修复是否到位？
+- **SA5 私钥导入**：bcrypt 轮数上限 1024、校验数、PKCS#8 v2 公钥一致、算法取自公钥而不先要口令。恶意的私钥文件能否造成过量计算，或让 Keevo 接受错误的密钥？
+
+**冻结判断**：请对上表的每个对象给出"可以冻结 / 修改后可以冻结 / 暂不冻结"，并列出冻结前必须修改的条文（格式同第五轮报告 §1）。
+
+**不必报告**：
+- ECDSA 与 RSA 尚未支持（等供应链审计）；KeePass KDBX 4 导入暂不做。
+- 父进程校验可被 fork→exec 绕过（ipc.md §3.2，已降为纵深防御）；CLI 不校验服务（cli.md §2）；冒充 Vault Service 的同用户进程（ipc.md §6 残余风险）。
+- 输出遮蔽不是安全边界（cli.md §7）。
+- 导出与导入在内存中处理、文件上限 512 MiB（export.md §6.4）。但如果能造成远超文件大小三倍的内存，请报告。
+- 相似域名判断的个别漏判（它是提示，不是边界），除非能说明系统性的问题。
+- 同步、设备证书与同步文件格式（M2）；Noise 依赖内部的密钥副本未清零（docs/security.md §9）。
+- 前五轮处理记录中写明"暂不处理"的项。
+
+**复现**（在 §6 之外）：
+
+```bash
+cargo test --workspace
+.venv/bin/python -I spec/reference/generate_vectors.py --check   # 含 export-v2.json
+scripts/build-extension.sh --test   # 需要 Chrome 与 Node.js：扩展端到端、真实浏览器、自动填充语料
+scripts/package-macos.sh --verify   # 需要 macOS：打包产物的真实浏览器链路，CLI 与 Agent 的 cdhash 校验
+```
+
+## 0.1 第五轮评审（2026-11-20，已完成）：M1.5 新增的草案格式
 
 这一轮只评审 M1.5 新增、尚未冻结的格式，以及处理不可信输入的新代码。评审通过、处理完发现后，这些草案并入冻结清单。
 
