@@ -45,9 +45,8 @@ impl CliError {
         match code {
             "locked" => Self::Locked(message),
             "denied" => Self::Denied(message),
-            "not_found" | "ambiguous" | "bad_ref" | "unsupported_field" | "invalid_otp" => {
-                Self::Ref(message)
-            }
+            "not_found" | "ambiguous" | "bad_ref" | "unsupported_field" | "invalid_field"
+            | "invalid_otp" => Self::Ref(message),
             "bad_request" | "invalid" => Self::Usage(message),
             _ => Self::Other(message),
         }

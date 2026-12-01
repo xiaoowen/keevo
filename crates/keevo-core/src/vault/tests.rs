@@ -3,6 +3,9 @@ use std::path::PathBuf;
 use super::*;
 use keevo_format::KvEntry;
 
+#[path = "review6_import.rs"]
+mod review6_import;
+
 /// 测试使用规范允许的最小 KDF 参数，加快运行。
 fn fast_params() -> KdfParams {
     KdfParams::new(KdfParams::MIN_M_KIB, KdfParams::MIN_T, 1, [3u8; 16]).unwrap()

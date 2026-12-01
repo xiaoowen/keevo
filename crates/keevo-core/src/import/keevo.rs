@@ -59,9 +59,23 @@ pub(crate) struct ExportField {
     pub(crate) entries: Option<Vec<ExportKv>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) codes: Option<Vec<ExportCode>>,
-    /// 第 2 版：附件字段。内容是加密文件中接下来的若干块。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) attachment: Option<ExportAttachment>,
+    /// 第 2 版：附件字段。内容是加密文件中接下来的若干块。区分成员缺席（`None`）与 `null`（`Some(None)`）：
+    /// `null` 一律不合法（`spec/export.md` §6.3，第六轮评审 L8）。装箱以减小每个字段的解析结构。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub(crate) attachment: Option<Option<Box<ExportAttachment>>>,
+}
+
+/// 成员出现时（包括 `null`）为 `Some`；缺席时由 `#[serde(default)]` 给出 `None`。
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 /// 第 2 版的附件（`spec/export.md` §6）。
@@ -187,15 +201,24 @@ pub(super) fn parse(data: &[u8], password: Option<&str>) -> Result<Parsed, Impor
                     f.kind,
                     FieldKind::KvList | FieldKind::RecoveryCodes | FieldKind::Attachment
                 );
-                if let Some(a) = &f.attachment {
-                    // 附件只出现在第 2 版中，并且字段类型是附件、没有其他数据
-                    let alone = f.value.is_none() && f.entries.is_none() && f.codes.is_none();
-                    if expected != VERSION_2 || f.kind != FieldKind::Attachment || !alone {
+                match &f.attachment {
+                    Some(Some(a)) => {
+                        // 附件只出现在第 2 版中，并且字段类型是附件、没有其他数据
+                        let alone = f.value.is_none() && f.entries.is_none() && f.codes.is_none();
+                        if expected != VERSION_2 || f.kind != FieldKind::Attachment || !alone {
+                            return Err(ImportError::Malformed);
+                        }
+                        let (reference, data) = take_attachment(a, &mut chunks)?;
+                        b.attach(section, f.label, reference, data);
+                        continue;
+                    }
+                    // `attachment: null`：任何版本中都不合法
+                    Some(None) => return Err(ImportError::Malformed),
+                    // 第 2 版的附件字段必须带完整的 `attachment`（第 1 版照旧跳过并在备注中说明，§2）
+                    None if expected == VERSION_2 && f.kind == FieldKind::Attachment => {
                         return Err(ImportError::Malformed);
                     }
-                    let (reference, data) = take_attachment(a, &mut chunks)?;
-                    b.attach(section, f.label, reference, data);
-                    continue;
+                    None => {}
                 }
                 match (f.value, f.entries, f.codes) {
                     (None, None, None) => {}
@@ -256,3 +279,7 @@ pub(super) fn parse(data: &[u8], password: Option<&str>) -> Result<Parsed, Impor
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "review6_export.rs"]
+mod review6_export;

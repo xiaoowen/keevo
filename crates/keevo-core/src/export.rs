@@ -151,6 +151,7 @@ impl AttachmentTotals {
             .saturating_add(chunks.saturating_mul(44))
             .saturating_add(16 * 1024 * 1024)
             <= u(MAX_EXPORT_FILE_LEN)
+            && chunks <= u(keevo_crypto::MAX_EXPORT_CHUNKS)
     }
 }
 
@@ -339,12 +340,12 @@ fn item(
                 let attachment = match (&f.data, files.as_mut()) {
                     (FieldData::Attachment(a), Some(files)) => {
                         files.push((item_id, a.id));
-                        Some(ExportAttachment {
+                        Some(Some(Box::new(ExportAttachment {
                             name: a.name.clone(),
                             size: u64::try_from(a.size).unwrap_or(0),
                             added: a.added,
                             sha256: hashes.get(&a.id).copied().map(hex).unwrap_or_default(),
-                        })
+                        })))
                     }
                     _ => None,
                 };

@@ -334,3 +334,113 @@ fn generated_references_resolve_to_the_same_value() {
     .unwrap();
     assert!(r.starts_with("keevo://"), "{r}");
 }
+
+/// 连接串的结构由模板决定（§4，第六轮评审 L12）：主机、端口、参数按结构校验，秘密原样保留。
+#[test]
+fn connection_string_structure() {
+    let mut f = fixture();
+    let vid = f.vault.vaults().unwrap()[0].id;
+    let mut db = |name: &str, host: &str, port: &str, ssl: &str, params: &str| {
+        f.vault
+            .create_item(
+                vid,
+                ItemType::Database,
+                name,
+                vec![
+                    text(FieldKind::Select, "引擎", "PostgreSQL"),
+                    text(FieldKind::Text, "主机", host),
+                    text(FieldKind::Text, "端口", port),
+                    text(FieldKind::Text, "用户名", " me "),
+                    text(FieldKind::Concealed, "密码", "pw"),
+                    text(FieldKind::Select, "SSL 模式", ssl),
+                    text(FieldKind::Text, "连接参数", params),
+                ],
+            )
+            .unwrap();
+    };
+    db("v6", "::1", "5432", "", "");
+    db("v6b", "[fe80::1]", "", "", "");
+    db("bad-host", "db.example/other", "5432", "", "");
+    db("bad-port", "db.example", "54x", "", "");
+    db("zero-port", "db.example", "0", "", "");
+    db("dup-params", "db.example", "", "", "a=1&A=2");
+    db(
+        "ssl-conflict",
+        "db.example",
+        "",
+        "require",
+        "sslmode=disable",
+    );
+    db(
+        "ssl-param",
+        "db.example",
+        "",
+        "",
+        "sslmode=disable&application_name=my app#1",
+    );
+    let v = f.vault_name.clone();
+    let uri = |name: &str| get(&f, &format!("keevo://{v}/{name}/connection_string"));
+    assert_eq!(uri("v6").unwrap(), "postgresql://%20me%20:pw@[::1]:5432");
+    assert_eq!(uri("v6b").unwrap(), "postgresql://%20me%20:pw@[fe80::1]");
+    for bad in [
+        "bad-host",
+        "bad-port",
+        "zero-port",
+        "dup-params",
+        "ssl-conflict",
+    ] {
+        assert!(
+            matches!(uri(bad), Err(RefError::InvalidField(_))),
+            "{bad}: {:?}",
+            uri(bad)
+        );
+    }
+    // SSL 模式为空时，参数里可以自己给 sslmode；值按原文编码，不能改变 URI 的结构
+    assert_eq!(
+        uri("ssl-param").unwrap(),
+        "postgresql://%20me%20:pw@db.example?sslmode=disable&application_name=my%20app%231"
+    );
+}
+
+/// 名称统一忽略大小写比较，完全相同不优先（§2，第六轮评审 L10）；生成的引用改用 ID 避开歧义。
+#[test]
+fn case_variants_are_ambiguous_and_generation_avoids_them() {
+    let mut f = fixture();
+    let vid = f.vault.vaults().unwrap()[0].id;
+    let v = f.vault_name.clone();
+    assert_eq!(
+        get(&f, &format!("keevo://{v}/GitHub/密码")).unwrap(),
+        "correct horse"
+    );
+    let shadow = f
+        .vault
+        .create_item(
+            vid,
+            ItemType::Login,
+            "github",
+            vec![text(FieldKind::Concealed, "密码", "other")],
+        )
+        .unwrap();
+    for name in ["GitHub", "github", "GITHUB"] {
+        assert!(matches!(
+            get(&f, &format!("keevo://{v}/{name}/密码")),
+            Err(RefError::Ambiguous { segment: Segment::Item, ref candidates, .. }) if candidates.len() == 2
+        ));
+    }
+    for item in [f.github, shadow] {
+        let doc = f.vault.item(item).unwrap().doc;
+        let field = fields(&doc)
+            .into_iter()
+            .find(|(_, x)| x.label == "密码")
+            .unwrap()
+            .0;
+        let r = reference_for(&f.vault, item, field, None).unwrap();
+        assert!(r.contains(&item.to_hex()), "{r}");
+        let expected = if item == shadow {
+            "other"
+        } else {
+            "correct horse"
+        };
+        assert_eq!(get(&f, &r).unwrap(), expected);
+    }
+}

@@ -225,7 +225,7 @@ impl Parsed {
 
 /// 解析 JSON 之前先数节点：字符串之外的 `{`、`[`、`,`、`:`。超过 [`MAX_JSON_NODES`] 时返回
 /// [`ImportError::TooLarge`]，不建立解析树。只做计数，JSON 是否合法仍由解析器判断。
-pub(crate) fn check_json_nodes(bytes: &[u8]) -> core::result::Result<(), ImportError> {
+pub(crate) fn check_json_nodes(bytes: &[u8]) -> core::result::Result<usize, ImportError> {
     let mut nodes = 0usize;
     let mut in_string = false;
     let mut escaped = false;
@@ -251,7 +251,7 @@ pub(crate) fn check_json_nodes(bytes: &[u8]) -> core::result::Result<(), ImportE
             _ => {}
         }
     }
-    Ok(())
+    Ok(nodes)
 }
 
 /// 解析导入文件。`password` 为有密码保护的文件（Bitwarden、Keevo 加密导出）的密码。

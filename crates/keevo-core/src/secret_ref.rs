@@ -92,6 +92,8 @@ pub enum RefError {
     },
     /// 字段类型不支持所请求的取值。
     UnsupportedField,
+    /// 字段的值不能用于所请求的取值（连接串的主机、端口或连接参数不合法）。附原因。
+    InvalidField(&'static str),
     /// 一次性密码配置不合法。
     InvalidOtp,
     /// 已锁定。
@@ -109,6 +111,7 @@ impl RefError {
             Self::NotFound { .. } => "not_found",
             Self::Ambiguous { .. } => "ambiguous",
             Self::UnsupportedField => "unsupported_field",
+            Self::InvalidField(_) => "invalid_field",
             Self::InvalidOtp => "invalid_otp",
             Self::Locked => "locked",
             Self::Failed => "failed",
@@ -133,6 +136,7 @@ impl fmt::Display for RefError {
                 candidates.join("、")
             ),
             Self::UnsupportedField => f.write_str("这个字段不支持所请求的取值"),
+            Self::InvalidField(why) => write!(f, "无法生成连接串：{why}"),
             Self::InvalidOtp => f.write_str("一次性密码的配置不正确"),
             Self::Locked => f.write_str("Keevo 已锁定"),
             Self::Failed => f.write_str("读取失败"),
@@ -171,8 +175,12 @@ fn hex_value(b: u8) -> Option<u8> {
     }
 }
 
-/// 百分号解码一段，检查长度与控制字符，并做 NFC 规范化。
+/// 百分号解码一段，做 NFC 规范化，再检查是否为空、长度与控制字符（§1）。原样出现的 `&`、`=`、`?` 是
+/// `bad_ref`：它们必须编码（`/` 与 `#` 在拆分时已经排除）。
 fn decode_segment(raw: &str) -> Result<String, RefError> {
+    if raw.contains(['&', '=', '?']) {
+        return Err(RefError::BadRef("段中的 & = ? 必须编码"));
+    }
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -190,17 +198,18 @@ fn decode_segment(raw: &str) -> Result<String, RefError> {
             i = i.saturating_add(1);
         }
     }
-    let s = String::from_utf8(out).map_err(|_| RefError::BadRef("不是合法的 UTF-8"))?;
+    let s = nfc(&String::from_utf8(out).map_err(|_| RefError::BadRef("不是合法的 UTF-8"))?);
     if s.is_empty() {
         return Err(RefError::BadRef("有一段为空"));
     }
     if s.len() > MAX_SEGMENT_LEN {
         return Err(RefError::BadRef("有一段太长"));
     }
+    // Unicode 的控制字符（Cc）：U+0000–U+001F 与 U+007F–U+009F
     if s.chars().any(char::is_control) {
         return Err(RefError::BadRef("含有控制字符"));
     }
-    Ok(nfc(&s))
+    Ok(s)
 }
 
 impl SecretRef {
@@ -282,29 +291,29 @@ fn is_id_like(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// 在 (ID, 显示名) 候选中按 §2 查找。
+/// 名称比较的形式：NFC 之后转为 Unicode 小写（§2）。
+fn fold(s: &str) -> String {
+    nfc(s).to_lowercase()
+}
+
+/// 在 (ID, 显示名) 候选中按 §2 查找：32 位小写十六进制的段只与 ID 比较；其他段与显示名忽略大小写比较，
+/// 恰好 1 个时取它。完全相同的名称不优先于只差大小写的名称。
 fn pick<T: Copy>(
     segment: Segment,
     name: &str,
     candidates: &[(Id128, String, T)],
 ) -> Result<T, RefError> {
-    if is_id_like(name)
-        && let Some((_, _, t)) = candidates.iter().find(|(id, _, _)| id.to_hex() == name)
-    {
-        return Ok(*t);
-    }
-    let exact: Vec<_> = candidates
-        .iter()
-        .filter(|(_, label, _)| nfc(label) == name)
-        .collect();
-    let matches = if exact.is_empty() {
-        let lower = name.to_lowercase();
+    let matches: Vec<_> = if is_id_like(name) {
         candidates
             .iter()
-            .filter(|(_, label, _)| nfc(label).to_lowercase() == lower)
+            .filter(|(id, _, _)| id.to_hex() == name)
             .collect()
     } else {
-        exact
+        let folded = fold(name);
+        candidates
+            .iter()
+            .filter(|(_, label, _)| fold(label) == folded)
+            .collect()
     };
     match matches.as_slice() {
         [(_, _, t)] => Ok(*t),
@@ -365,9 +374,20 @@ pub fn find_item(vault: &Vault, spec: &str) -> Result<Id128, RefError> {
 
 /// 字段匹配的目标。
 enum Target<'a> {
-    Field(&'a FieldValue),
-    Kv(&'a FieldValue, usize),
+    Field(Id128, &'a FieldValue),
+    Kv(Id128, &'a FieldValue, usize),
     ConnectionString,
+}
+
+impl Target<'_> {
+    /// 目标的身份：字段 ID 与键值对中的位置（生成引用时核对）。
+    fn identity(&self) -> Option<(Id128, Option<usize>)> {
+        match self {
+            Self::Field(id, _) => Some((*id, None)),
+            Self::Kv(id, _, i) => Some((*id, Some(*i))),
+            Self::ConnectionString => None,
+        }
+    }
 }
 
 fn sections(doc: &keevo_format::ItemDoc) -> Vec<(Id128, String, Id128)> {
@@ -411,35 +431,29 @@ fn find_field<'a>(
         .iter()
         .filter(|(_, f)| section.is_none_or(|s| f.section == Some(s)))
         .collect();
-    if is_id_like(name)
-        && let Some((_, f)) = scoped.iter().find(|(id, _)| id.to_hex() == name)
-    {
-        return Ok(Target::Field(f));
-    }
-    // 字段名（完全相同，否则忽略大小写）与键值对的键（只比较完全相同）合在一起计数
-    let mut found: Vec<(Target<'a>, String)> = Vec::new();
-    let exact_labels: Vec<_> = scoped
-        .iter()
-        .filter(|(_, f)| nfc(&f.label) == name)
-        .collect();
-    let labels = if exact_labels.is_empty() {
-        let lower = name.to_lowercase();
-        scoped
+    // 32 位小写十六进制只与字段 ID 比较（§2）
+    if is_id_like(name) {
+        return scoped
             .iter()
-            .filter(|(_, f)| nfc(&f.label).to_lowercase() == lower)
-            .collect()
-    } else {
-        exact_labels
-    };
-    for (id, f) in labels {
-        found.push((Target::Field(f), id.to_hex()));
+            .find(|(id, _)| id.to_hex() == name)
+            .map(|(id, f)| Target::Field(*id, f))
+            .ok_or_else(|| RefError::NotFound {
+                segment: Segment::Field,
+                name: name.to_owned(),
+            });
+    }
+    // 字段名（忽略大小写）与键值对的键（只比较完全相同）合在一起计数
+    let mut found: Vec<(Target<'a>, String)> = Vec::new();
+    let folded = fold(name);
+    for (id, f) in scoped.iter().filter(|(_, f)| fold(&f.label) == folded) {
+        found.push((Target::Field(*id, f), id.to_hex()));
     }
     for (id, f) in &scoped {
         if let FieldData::Kv(entries) = &f.data {
             for (i, e) in entries.iter().enumerate() {
                 if nfc(&e.key) == name {
                     found.push((
-                        Target::Kv(f, i),
+                        Target::Kv(*id, f, i),
                         format!(
                             "{}（{} 中的 {}）",
                             id.to_hex(),
@@ -493,32 +507,16 @@ impl SecretRef {
         vault: &Vault,
         now_ms: u64,
     ) -> Result<(Id128, Zeroizing<String>), RefError> {
-        let vaults: Vec<_> = vault
-            .vaults()?
-            .into_iter()
-            .map(|v| (v.id, v.name, v.id))
-            .collect();
-        let vault_id = pick(Segment::Vault, &self.vault, &vaults)?;
-        let items: Vec<_> = vault
-            .items()?
-            .into_iter()
-            .filter(|i| i.vault_id == vault_id && i.overview.trashed_at.is_none())
-            .map(|i| (i.id, i.overview.title, i.id))
-            .collect();
-        let item_id = pick(Segment::Item, &self.item, &items)?;
+        let item_id = self.locate_item(vault)?;
         let view = vault.item(item_id)?;
         let doc = &view.doc;
-        let section = match &self.section {
-            Some(s) => Some(pick(Segment::Section, s, &sections(doc))?),
-            None => None,
-        };
-        let target = find_field(doc, section, &self.field)?;
+        let target = self.locate_field(doc)?;
         let value = match (target, self.attribute) {
-            (Target::Field(f), Attribute::Value) => match &f.data {
+            (Target::Field(_, f), Attribute::Value) => match &f.data {
                 FieldData::Text(t) => Ok(Zeroizing::new(t.expose().to_owned())),
                 _ => Err(RefError::UnsupportedField),
             },
-            (Target::Field(f), Attribute::Otp) => match (&f.kind, &f.data) {
+            (Target::Field(_, f), Attribute::Otp) => match (&f.kind, &f.data) {
                 (FieldKind::Totp, FieldData::Text(t)) => {
                     let code = crate::otp::OtpConfig::parse(t.expose())
                         .and_then(|c| c.code_at(now_ms))
@@ -527,7 +525,7 @@ impl SecretRef {
                 }
                 _ => Err(RefError::UnsupportedField),
             },
-            (Target::Kv(f, i), Attribute::Value) => match &f.data {
+            (Target::Kv(_, f, i), Attribute::Value) => match &f.data {
                 FieldData::Kv(entries) => entries
                     .get(i)
                     .map(|e| Zeroizing::new(e.value.expose().to_owned()))
@@ -541,12 +539,39 @@ impl SecretRef {
         };
         Ok((item_id, value?))
     }
+
+    /// §3 第 1、2 步：保险库与条目。
+    fn locate_item(&self, vault: &Vault) -> Result<Id128, RefError> {
+        let vaults: Vec<_> = vault
+            .vaults()?
+            .into_iter()
+            .map(|v| (v.id, v.name, v.id))
+            .collect();
+        let vault_id = pick(Segment::Vault, &self.vault, &vaults)?;
+        let items: Vec<_> = vault
+            .items()?
+            .into_iter()
+            .filter(|i| i.vault_id == vault_id && i.overview.trashed_at.is_none())
+            .map(|i| (i.id, i.overview.title, i.id))
+            .collect();
+        pick(Segment::Item, &self.item, &items)
+    }
+
+    /// §3 第 3–5 步：分区与字段。
+    fn locate_field<'a>(&self, doc: &'a keevo_format::ItemDoc) -> Result<Target<'a>, RefError> {
+        let section = match &self.section {
+            Some(s) => Some(pick(Segment::Section, s, &sections(doc))?),
+            None => None,
+        };
+        find_field(doc, section, &self.field)
+    }
 }
 
 // ---- 连接串（§4）
 
-/// 按名称取文本字段：先找默认分区，再找其他分区。
-fn text_field(doc: &keevo_format::ItemDoc, labels: &[&str]) -> String {
+/// 按名称取文本字段：先找默认分区，再找其他分区。`trim` 只用于结构性的字段（引擎、主机、端口、
+/// SSL 模式、连接参数）；用户名、密码、数据库名原样保留（§4）。
+fn text_field(doc: &keevo_format::ItemDoc, labels: &[&str], trim: bool) -> String {
     let all = fields(doc);
     let pick = |default_only: bool| {
         all.iter().find_map(|(_, f)| {
@@ -557,7 +582,8 @@ fn text_field(doc: &keevo_format::ItemDoc, labels: &[&str]) -> String {
                 return None;
             }
             match &f.data {
-                FieldData::Text(t) => Some(t.expose().trim().to_owned()),
+                FieldData::Text(t) if trim => Some(t.expose().trim().to_owned()),
+                FieldData::Text(t) => Some(t.expose().to_owned()),
                 _ => None,
             }
         })
@@ -578,19 +604,70 @@ fn pct(s: &str) -> String {
     out
 }
 
-/// 由数据库条目的字段生成连接 URI。
+/// 主机：域名或 IPv4（ASCII 字母、数字、`-`、`.`、`_`，最多 253 字节），或 IPv6 字面量（可以带方括号）。
+/// 返回写进 URI 的形式（IPv6 加方括号）。
+fn uri_host(host: &str) -> Result<String, RefError> {
+    const BAD: RefError =
+        RefError::InvalidField("主机只能是域名、IPv4 或 IPv6 地址，不能含 @ / ? # 等分隔符或空格");
+    if host.contains(':') {
+        let inner = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let ok =
+            !inner.is_empty() && inner.len() <= 45 && inner.parse::<std::net::Ipv6Addr>().is_ok();
+        return if ok {
+            Ok(format!("[{inner}]"))
+        } else {
+            Err(BAD)
+        };
+    }
+    let ok = host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'));
+    if ok { Ok(host.to_owned()) } else { Err(BAD) }
+}
+
+/// 连接参数：`key=value&key=value` 的原文（开头的 `?` 或 `&` 忽略，空的一项忽略）。键与值都按原文
+/// 百分号编码，不能改变 URI 的结构；同一个键出现两次、或与 SSL 模式生成的参数相同（`managed`），是
+/// `invalid_field`。
+fn uri_params(params: &str, managed: Option<&str>) -> Result<Vec<String>, RefError> {
+    let mut seen: Vec<String> = managed.map(str::to_ascii_lowercase).into_iter().collect();
+    let mut out = Vec::new();
+    for param in params.trim_start_matches(['?', '&']).split('&') {
+        if param.is_empty() {
+            continue;
+        }
+        let (k, v) = param.split_once('=').unwrap_or((param, ""));
+        if k.is_empty() {
+            return Err(RefError::InvalidField("连接参数应为 名称=值"));
+        }
+        let key = k.to_ascii_lowercase();
+        if seen.contains(&key) {
+            return Err(RefError::InvalidField(
+                "连接参数中的名称重复，或与 SSL 模式生成的参数相同",
+            ));
+        }
+        seen.push(key);
+        out.push(format!("{}={}", pct(k), pct(v)));
+    }
+    Ok(out)
+}
+
+/// 由数据库条目的字段生成连接 URI（§4）。
 fn connection_uri(doc: &keevo_format::ItemDoc) -> Result<Zeroizing<String>, RefError> {
-    let engine = text_field(doc, &["引擎", "Engine"]).to_lowercase();
-    let host = text_field(doc, &["主机", "Host"]);
+    let engine = text_field(doc, &["引擎", "Engine"], true).to_lowercase();
+    let host = text_field(doc, &["主机", "Host"], true);
     if host.is_empty() {
         return Err(RefError::UnsupportedField);
     }
-    let port = text_field(doc, &["端口", "Port"]);
-    let database = text_field(doc, &["数据库", "Database"]);
-    let user = text_field(doc, &["用户名", "Username"]);
-    let password = Zeroizing::new(text_field(doc, &["密码", "Password"]));
-    let ssl = text_field(doc, &["SSL 模式", "SSL Mode"]);
-    let params = text_field(doc, &["连接参数", "Parameters"]);
+    let port = text_field(doc, &["端口", "Port"], true);
+    let database = text_field(doc, &["数据库", "Database"], false);
+    let user = Zeroizing::new(text_field(doc, &["用户名", "Username"], false));
+    let password = Zeroizing::new(text_field(doc, &["密码", "Password"], false));
+    let ssl = text_field(doc, &["SSL 模式", "SSL Mode"], true);
+    let params = text_field(doc, &["连接参数", "Parameters"], true);
     let (scheme, ssl_param) = match engine.as_str() {
         "postgresql" | "postgres" => ("postgresql", Some("sslmode")),
         "mysql" | "mariadb" => ("mysql", Some("ssl-mode")),
@@ -604,22 +681,28 @@ fn connection_uri(doc: &keevo_format::ItemDoc) -> Result<Zeroizing<String>, RefE
         }
         _ => return Err(RefError::UnsupportedField),
     };
+    let host = uri_host(&host)?;
+    if !port.is_empty()
+        && !matches!(port.parse::<u16>(), Ok(p) if p > 0 && port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(RefError::InvalidField("端口应为 1–65535 的整数"));
+    }
+    let managed = ssl_param.filter(|_| !ssl.is_empty());
+    let mut query: Vec<String> = Vec::new();
+    if let Some(name) = managed {
+        query.push(format!("{name}={}", pct(&ssl)));
+    }
+    query.extend(uri_params(&params, managed)?);
     let mut uri = Zeroizing::new(format!("{scheme}://"));
     if !user.is_empty() {
-        uri.push_str(&pct(&user));
+        uri.push_str(&Zeroizing::new(pct(&user)));
         if !password.is_empty() {
             uri.push(':');
             uri.push_str(&Zeroizing::new(pct(&password)));
         }
         uri.push('@');
     }
-    if host.contains(':') && !host.starts_with('[') {
-        uri.push('[');
-        uri.push_str(&host);
-        uri.push(']');
-    } else {
-        uri.push_str(&host);
-    }
+    uri.push_str(&host);
     if !port.is_empty() {
         uri.push(':');
         uri.push_str(&port);
@@ -627,13 +710,6 @@ fn connection_uri(doc: &keevo_format::ItemDoc) -> Result<Zeroizing<String>, RefE
     if !database.is_empty() {
         uri.push('/');
         uri.push_str(&pct(&database));
-    }
-    let mut query: Vec<String> = Vec::new();
-    if let (Some(name), false) = (ssl_param, ssl.is_empty()) {
-        query.push(format!("{name}={}", pct(&ssl)));
-    }
-    if !params.is_empty() {
-        query.push(params.trim_start_matches(['?', '&']).to_owned());
     }
     if !query.is_empty() {
         uri.push('?');
@@ -660,51 +736,58 @@ fn encode_segment(s: &str) -> String {
     out
 }
 
-/// 名称能否唯一确定：在候选中按 §2 第 2 步恰好命中一个，且名称本身不像 ID。
-fn unique_name(name: &str, labels: &[String]) -> bool {
-    !is_id_like(name) && labels.iter().filter(|l| nfc(l) == nfc(name)).count() == 1
+/// 一段用名称还是 ID：名称编码后能原样解码（不为空、不太长、没有控制字符、不像 ID），并且按 §2 恰好
+/// 匹配到 `want` 时用名称，否则用 ID。
+fn segment_for<T: Copy + PartialEq>(
+    segment: Segment,
+    id: Id128,
+    name: &str,
+    candidates: &[(Id128, String, T)],
+    want: T,
+) -> String {
+    let name = nfc(name);
+    let encoded = encode_segment(&name);
+    let usable = !is_id_like(&name)
+        && decode_segment(&encoded).as_deref() == Ok(name.as_str())
+        && matches!(pick(segment, &name, candidates), Ok(t) if t == want);
+    if usable { encoded } else { id.to_hex() }
 }
 
-/// 为条目中的一个字段（或键值对中的一项）生成引用（`spec/secret-refs.md` §5）。
+/// 为条目中的一个字段（或键值对中的一项）生成引用（`spec/secret-refs.md` §5）。生成的引用都按 §3 解析
+/// 核对过：指向的正是这个字段（或这一项）。
 ///
 /// # Errors
-/// 已锁定、条目或字段不存在时返回错误。
+/// 已锁定、条目或字段不存在时返回错误；键值对中的一项无法唯一表示时（例如同一分区中有名称只差大小写的
+/// 字段）返回 [`RefError::Ambiguous`]。
 pub fn reference_for(
     vault: &Vault,
     item_id: Id128,
     field_id: Id128,
     kv_key: Option<&str>,
 ) -> Result<String, RefError> {
-    let item = vault
-        .items()?
-        .into_iter()
+    let items = vault.items()?;
+    let item = items
+        .iter()
         .find(|i| i.id == item_id)
         .ok_or(RefError::NotFound {
             segment: Segment::Item,
             name: item_id.to_hex(),
         })?;
-    let vaults = vault.vaults()?;
-    let vault_info = vaults
-        .iter()
-        .find(|v| v.id == item.vault_id)
-        .ok_or(RefError::Failed)?;
-    let vault_names: Vec<String> = vaults.iter().map(|v| v.name.clone()).collect();
-    let vault_seg = if unique_name(&vault_info.name, &vault_names) {
-        encode_segment(&vault_info.name)
-    } else {
-        vault_info.id.to_hex()
-    };
-    let titles: Vec<String> = vault
-        .items()?
+    let vaults: Vec<_> = vault
+        .vaults()?
         .into_iter()
-        .filter(|i| i.vault_id == item.vault_id && i.overview.trashed_at.is_none())
-        .map(|i| i.overview.title)
+        .map(|v| (v.id, v.name, v.id))
         .collect();
-    let item_seg = if unique_name(&item.overview.title, &titles) {
-        encode_segment(&item.overview.title)
-    } else {
-        item_id.to_hex()
-    };
+    let vault_name = vaults
+        .iter()
+        .find(|(id, _, _)| *id == item.vault_id)
+        .map(|(_, name, _)| name.clone())
+        .ok_or(RefError::Failed)?;
+    let titles: Vec<_> = items
+        .iter()
+        .filter(|i| i.vault_id == item.vault_id && i.overview.trashed_at.is_none())
+        .map(|i| (i.id, i.overview.title.clone(), i.id))
+        .collect();
     let view = vault.item(item_id)?;
     let doc = &view.doc;
     let field = match doc.get(&RecordKey::Field(field_id)) {
@@ -716,56 +799,96 @@ pub fn reference_for(
             });
         }
     };
-    let section_labels: Vec<String> = sections(doc).into_iter().map(|(_, l, _)| l).collect();
-    let section_seg = field.section.map(|s| {
-        let label = section_label(doc, Some(s));
-        if unique_name(&label, &section_labels) {
-            encode_segment(&label)
-        } else {
-            s.to_hex()
-        }
-    });
-    let all = fields(doc);
-    // 一个名称在给定范围（全部，或某个分区）中作为字段名或键出现的次数
-    let occurrences = |name: &str, section: Option<Option<Id128>>| {
-        all.iter()
-            .filter(|(_, f)| section.is_none_or(|s| f.section == s))
-            .map(|(_, f)| {
-                let label = usize::from(nfc(&f.label) == nfc(name));
-                let keys = match &f.data {
-                    FieldData::Kv(entries) => {
-                        entries.iter().filter(|e| nfc(&e.key) == nfc(name)).count()
-                    }
-                    _ => 0,
-                };
-                label.saturating_add(keys)
-            })
-            .sum::<usize>()
-    };
-    let (name, in_section) = match kv_key {
-        Some(key) => (key.to_owned(), true),
-        None => (field.label.clone(), false),
-    };
-    let unique_everywhere = !is_id_like(&name) && occurrences(&name, None) == 1;
-    let unique_in_section = !is_id_like(&name) && occurrences(&name, Some(field.section)) == 1;
-    let path = match (&section_seg, kv_key) {
-        // 键值对：总是带上分区段（默认分区中的键只能在全条目唯一时引用）
-        (Some(sec), Some(_)) if unique_in_section => format!("{sec}/{}", encode_segment(&name)),
-        (None, Some(_)) if unique_everywhere => encode_segment(&name),
-        (_, Some(_)) => {
-            return Err(RefError::Ambiguous {
+    let kv_index = match (kv_key, &field.data) {
+        (Some(key), FieldData::Kv(entries)) => Some(
+            entries
+                .iter()
+                .position(|e| e.key == key)
+                .ok_or(RefError::NotFound {
+                    segment: Segment::Field,
+                    name: key.to_owned(),
+                })?,
+        ),
+        (Some(key), _) => {
+            return Err(RefError::NotFound {
                 segment: Segment::Field,
-                name,
-                candidates: vec![field_id.to_hex()],
+                name: key.to_owned(),
             });
         }
-        (_, None) if unique_everywhere && !in_section => encode_segment(&name),
-        (Some(sec), None) if unique_in_section => format!("{sec}/{}", encode_segment(&name)),
-        (_, None) => field_id.to_hex(),
+        (None, _) => None,
     };
-    Ok(format!("{SCHEME}{vault_seg}/{item_seg}/{path}"))
+    let section_seg = field.section.map(|s| {
+        segment_for(
+            Segment::Section,
+            s,
+            &section_label(doc, Some(s)),
+            &sections(doc),
+            s,
+        )
+    });
+    // 字段段的候选，按可读性排列：键值对总是带上分区段；字段先试只写字段名，再试带分区段，最后用字段 ID
+    let mut paths: Vec<String> = Vec::new();
+    match kv_key {
+        Some(key) => {
+            let key = encode_segment(key);
+            paths.push(match &section_seg {
+                Some(sec) => format!("{sec}/{key}"),
+                None => key,
+            });
+        }
+        None => {
+            let label = encode_segment(&nfc(&field.label));
+            paths.push(label.clone());
+            if let Some(sec) = &section_seg {
+                paths.push(format!("{sec}/{label}"));
+            }
+            paths.push(field_id.to_hex());
+        }
+    }
+    let heads = [
+        (
+            segment_for(
+                Segment::Vault,
+                item.vault_id,
+                &vault_name,
+                &vaults,
+                item.vault_id,
+            ),
+            segment_for(
+                Segment::Item,
+                item_id,
+                &item.overview.title,
+                &titles,
+                item_id,
+            ),
+        ),
+        (item.vault_id.to_hex(), item_id.to_hex()),
+    ];
+    let want = Some((field_id, kv_index));
+    for (vault_seg, item_seg) in &heads {
+        for path in &paths {
+            let text = format!("{SCHEME}{vault_seg}/{item_seg}/{path}");
+            let Ok(parsed) = SecretRef::parse(&text) else {
+                continue;
+            };
+            if parsed.locate_item(vault).ok() == Some(item_id)
+                && parsed.locate_field(doc).ok().and_then(|t| t.identity()) == want
+            {
+                return Ok(text);
+            }
+        }
+    }
+    Err(RefError::Ambiguous {
+        segment: Segment::Field,
+        name: kv_key.map_or_else(|| field.label.clone(), str::to_owned),
+        candidates: vec![field_id.to_hex()],
+    })
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests;
+
+#[cfg(test)]
+#[path = "review6_secret_refs.rs"]
+mod review6_secret_refs;

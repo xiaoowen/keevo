@@ -117,6 +117,10 @@ const KIND_MANIFEST: u8 = 0x01;
 const KIND_CHUNK: u8 = 0x02;
 /// 第 2 版中附件内容每块明文的最大长度。
 pub const EXPORT_CHUNK_LEN: usize = 64 * 1024;
+/// 第 2 版中附件内容的块数上限（`spec/export.md` §6.4）。清单的 JSON 节点上限（400 万）已把附件个数限制在约
+/// 28 万个以内，512 MiB 的文件最多再有 8192 个满块，正常写出的文件远小于它。读取方在派生密钥之前按它拒绝，
+/// 段的描述因此最多约 24 MiB。
+pub const MAX_EXPORT_CHUNKS: usize = 1 << 20;
 
 fn cipher_v2(password: &str, params: &KdfParams) -> Result<XChaCha20Poly1305> {
     let normalized = normalize_password(password)?;
@@ -165,6 +169,7 @@ pub(crate) fn seal_export_v2_with(
     mut nonce: impl FnMut(u64) -> Result<[u8; NONCE_LEN]>,
 ) -> Result<Vec<u8>> {
     if manifest.len() > MAX_EXPORT_LEN
+        || chunks.len() > MAX_EXPORT_CHUNKS
         || chunks
             .iter()
             .any(|c| c.is_empty() || c.len() > EXPORT_CHUNK_LEN)
@@ -221,6 +226,10 @@ fn split_v2(data: &[u8]) -> Result<(KdfParams, &[u8], Segments<'_>)> {
     // 先按长度把各段切出来（不解密）：结构不对的文件不值得做一次 Argon2id
     let mut segments: Segments<'_> = Vec::new();
     while !rest.is_empty() {
+        // 段数有上限：不按不可信的段数分配（第六轮评审 L9）
+        if segments.len() > MAX_EXPORT_CHUNKS {
+            return Err(CryptoError::Malformed);
+        }
         let (len, tail) = rest
             .split_first_chunk::<4>()
             .ok_or(CryptoError::Malformed)?;

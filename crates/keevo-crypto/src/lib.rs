@@ -66,8 +66,9 @@ pub use envelope::{
 };
 pub use error::{CryptoError, Result, SecretKeyError};
 pub use export::{
-    EXPORT_CHUNK_LEN, EXPORT_MAGIC, MAX_EXPORT_LEN, OpenedExport, export_v2_segments,
-    export_version, is_export, open_export, open_export_v2, seal_export, seal_export_v2,
+    EXPORT_CHUNK_LEN, EXPORT_MAGIC, MAX_EXPORT_CHUNKS, MAX_EXPORT_LEN, OpenedExport,
+    export_v2_segments, export_version, is_export, open_export, open_export_v2, seal_export,
+    seal_export_v2,
 };
 pub use id::{Id128, KeyId};
 pub use kdf::KdfParams;
