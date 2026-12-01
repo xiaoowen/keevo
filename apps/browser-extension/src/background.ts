@@ -156,7 +156,10 @@ async function onEvent(e: ClientEventJson): Promise<void> {
           state = { status: "connected", locked: m.event === "locked", touchId };
           // 锁定后能否用 Touch ID 可能变化（例如需要定期输入主密码）
           void refreshStatus();
-          if (m.event === "unlocked") void reopenPopup("unlockRequestedAt");
+          if (m.event === "unlocked") {
+            clearInterval(unlockWatch);
+            void reopenPopup("unlockRequestedAt");
+          }
         }
       } else {
         pending.get(m.id)?.(m);
@@ -205,8 +208,9 @@ function applyStatus(r: { locked: boolean; touch_id?: boolean }): void {
 }
 
 /**
- * 请 Keevo 解锁之后，等它解锁：Vault Service 目前不推送 `locked` / `unlocked` 事件，这里每秒查询一次状态，
- * 最多 2 分钟。解锁后重新打开弹窗。
+ * 请 Keevo 解锁之后，等它解锁。Keevo 在锁定与解锁时推送 `locked` / `unlocked` 事件（见 onEvent），收到 `unlocked`
+ * 即重新打开弹窗并停止这里的查询。0.1.0-alpha.3 及更早的 Keevo 不推送事件，所以仍然每秒查询一次状态作为后备，
+ * 最多 2 分钟。
  */
 let unlockWatch: ReturnType<typeof setInterval> | undefined;
 function watchUnlock(): void {

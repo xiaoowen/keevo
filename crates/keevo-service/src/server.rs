@@ -5,13 +5,15 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
+use std::time::Duration;
 
 use keevo_core::Vault;
 use keevo_crypto::StaticKeypair;
 use keevo_ipc::frame::{read_socket_frame, write_socket_frame};
+use keevo_ipc::message::Event;
 use keevo_ipc::service::{
     FILL_AUTHORIZATION_TIMEOUT, FillRequest, Output, PairingGate, PairingRecord, PairingStore,
     SEARCH_AUTHORIZATION_TIMEOUT, SearchRequest, ServiceConnection, UPDATE_CONFIRMATION_TIMEOUT,
@@ -95,8 +97,24 @@ pub trait PairingPrompt: Send + Sync {
     }
 }
 
-/// 已建立会话的登记表：连接编号 → (扩展公钥, 用于主动断开的 socket 句柄)。
-type Sessions = Arc<Mutex<HashMap<u64, ([u8; 32], UnixStream)>>>;
+/// 推送事件时写入的时限：对端不读取时不让推送的线程一直等下去。
+const EVENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 一个连接中处理线程与推送事件的线程共用的部分。
+///
+/// Noise 传输消息按计数器加密，加密的先后必须与写入 socket 的先后一致，所以"加密并写入"始终在 `conn` 这把锁之内
+/// 进行：处理线程从处理一帧到发完全部输出一直持有它，推送事件的一方只尝试加锁，拿不到时记下 `pending`，由持有者在
+/// 放开之后补发（[`VaultService::push_pending`]）。加锁顺序："连接 → 保险库 → 配对记录 → 会话登记表"。
+struct Slot {
+    conn: Mutex<ServiceConnection>,
+    /// 有尚未推送的锁定状态变化。
+    pending: AtomicBool,
+    /// 用于主动断开与推送事件的 socket 句柄。
+    stream: UnixStream,
+}
+
+/// 已建立会话的登记表：连接编号 → (扩展公钥, 连接)。
+type Sessions = Arc<Mutex<HashMap<u64, ([u8; 32], Arc<Slot>)>>>;
 
 /// 本地 IPC 服务。加锁顺序固定为"保险库 → 配对记录 → 会话登记表"，任何路径都不反向加锁。
 pub struct VaultService {
@@ -171,12 +189,66 @@ impl VaultService {
             }
             .revoke(extension_public)
         };
-        for (pk, stream) in lock(&self.sessions).values() {
+        for (pk, slot) in lock(&self.sessions).values() {
             if pk == extension_public {
-                let _ = stream.shutdown(Shutdown::Both);
+                let _ = slot.stream.shutdown(Shutdown::Both);
             }
         }
         result
+    }
+
+    /// 保险库锁定或解锁之后调用：向全部已建立的会话推送 `locked` 或 `unlocked` 事件（`spec/ipc.md` §5.4）。
+    /// 推送的是发送那一刻的状态，接连的几次变化可能合并成一个事件。调用时不得持有保险库的锁；写入最多等待
+    /// 5 秒，界面线程请在后台调用。
+    pub fn push_lock_state(&self) {
+        let slots: Vec<Arc<Slot>> = lock(&self.sessions)
+            .values()
+            .map(|(_, slot)| Arc::clone(slot))
+            .collect();
+        for slot in slots {
+            slot.pending.store(true, Ordering::SeqCst);
+            if !self.push_pending(&slot) {
+                let _ = slot.stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    /// 推送尚未送出的锁定状态变化。连接正被别的线程持有时直接返回：持有者放开之后会再调用一次，那时
+    /// `pending` 仍然是 `true`（先置位、后尝试加锁）。返回 `false` 表示连接应关闭。
+    fn push_pending(&self, slot: &Slot) -> bool {
+        while slot.pending.load(Ordering::SeqCst) {
+            let mut conn = match slot.conn.try_lock() {
+                Ok(conn) => conn,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) => return true,
+            };
+            if !slot.pending.swap(false, Ordering::SeqCst) {
+                continue;
+            }
+            let event = if lock(&self.vault).is_unlocked() {
+                Event::Unlocked
+            } else {
+                Event::Locked
+            };
+            // 会话尚未建立时没有输出：扩展在会话建立后自己查询 `status`
+            for output in conn.push_event(event) {
+                match output {
+                    Output::Send(frame) => {
+                        if slot
+                            .stream
+                            .set_write_timeout(Some(EVENT_WRITE_TIMEOUT))
+                            .is_err()
+                            || write_socket_frame(&mut &slot.stream, &frame).is_err()
+                        {
+                            return false;
+                        }
+                    }
+                    Output::Close => return false,
+                    _ => {}
+                }
+            }
+        }
+        true
     }
 
     /// 解锁后调用：读入配对记录（先应用待提交的撤销）。
@@ -283,31 +355,47 @@ impl VaultService {
             return;
         }
         let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
-        let mut conn =
-            ServiceConnection::new(Arc::clone(&self.key)).with_pairing_gate(Arc::clone(&self.gate));
+        // 取不到用于主动断开的句柄时不提供服务（第二轮评审 G7）
+        let Ok(handle) = stream.try_clone() else {
+            return;
+        };
+        let slot = Arc::new(Slot {
+            conn: Mutex::new(
+                ServiceConnection::new(Arc::clone(&self.key))
+                    .with_pairing_gate(Arc::clone(&self.gate)),
+            ),
+            pending: AtomicBool::new(false),
+            stream: handle,
+        });
         loop {
             // 配对进行中时，按绝对截止时间读取：到期即断开，释放连接与配对闸门（§4.2）
             let mut reader = DeadlineReader {
                 stream: &stream,
-                deadline: conn.pairing_deadline(),
+                deadline: lock(&slot.conn).pairing_deadline(),
             };
             let Ok(frame) = read_socket_frame(&mut reader) else {
                 break;
             };
-            let outputs = {
-                let mut vault = lock(&self.vault);
-                let mut pairings = lock(&self.pairings);
-                let backend = CoreBackend::new(&vault);
-                let outputs = conn.on_frame(&frame, &mut Live(&mut pairings), &backend);
-                // 取用了凭据的条目记一次使用（列表排序）
-                let used = backend.take_used();
-                record_uses(&mut vault, &used);
-                outputs
+            let keep = {
+                // 从处理这一帧到发完全部输出一直持有连接：加密与写入的先后一致（见 [`Slot`]）
+                let mut conn = lock(&slot.conn);
+                let outputs = {
+                    let mut vault = lock(&self.vault);
+                    let mut pairings = lock(&self.pairings);
+                    let backend = CoreBackend::new(&vault);
+                    let outputs = conn.on_frame(&frame, &mut Live(&mut pairings), &backend);
+                    // 取用了凭据的条目记一次使用（列表排序）
+                    let used = backend.take_used();
+                    record_uses(&mut vault, &used);
+                    outputs
+                };
+                // 会话一建立就登记，早于任何可能阻塞的发送（第二轮评审 G7）；
+                // 配对确认发生在 emit 内，那里同样先登记再发送（第三轮评审 H6）
+                self.register(id, &conn, &slot)
+                    && self.emit(id, &mut stream, &slot, &mut conn, outputs)
             };
-            // 会话一建立就登记，早于任何可能阻塞的发送（第二轮评审 G7）；
-            // 配对确认发生在 emit 内，那里同样先登记再发送（第三轮评审 H6）
-            if !self.register(id, &conn, &stream) || !self.emit(id, &mut stream, &mut conn, outputs)
-            {
+            // 处理这一帧期间发生的锁定或解锁，在放开连接之后补发
+            if !keep || !self.push_pending(&slot) {
                 break;
             }
         }
@@ -315,9 +403,9 @@ impl VaultService {
         let _ = stream.shutdown(Shutdown::Both);
     }
 
-    /// 会话建立后登记连接，供撤销时主动断开。返回 `false` 表示连接必须关闭：
-    /// 登记前发现配对已被撤销，或无法取得用于主动断开的句柄（第二轮评审 G7）。
-    fn register(&self, id: u64, conn: &ServiceConnection, stream: &UnixStream) -> bool {
+    /// 会话建立后登记连接，供撤销时主动断开、锁定与解锁时推送事件。返回 `false` 表示连接必须关闭：
+    /// 登记前发现配对已被撤销。
+    fn register(&self, id: u64, conn: &ServiceConnection, slot: &Arc<Slot>) -> bool {
         let Some(pk) = conn.peer_public() else {
             return true;
         };
@@ -329,13 +417,8 @@ impl VaultService {
         if ReadOnly(&lock(&self.pairings)).find(&pk).is_none() {
             return false;
         }
-        match stream.try_clone() {
-            Ok(handle) => {
-                sessions.insert(id, (pk, handle));
-                true
-            }
-            Err(_) => false,
-        }
+        sessions.insert(id, (pk, Arc::clone(slot)));
+        true
     }
 
     /// 发出状态机的输出。返回 `false` 表示连接应关闭。
@@ -343,6 +426,7 @@ impl VaultService {
         &self,
         id: u64,
         stream: &mut UnixStream,
+        slot: &Arc<Slot>,
         conn: &mut ServiceConnection,
         outputs: Vec<Output>,
     ) -> bool {
@@ -388,7 +472,7 @@ impl VaultService {
                         )
                     };
                     // 确认后会话才建立：先登记，再发送 `paired`（第三轮评审 H6）
-                    if !self.register(id, conn, stream) || !self.emit(id, stream, conn, more) {
+                    if !self.register(id, conn, slot) || !self.emit(id, stream, slot, conn, more) {
                         return false;
                     }
                 }
@@ -426,7 +510,7 @@ impl VaultService {
                         record_uses(&mut vault, &used);
                         more
                     };
-                    if !self.emit(id, stream, conn, more) {
+                    if !self.emit(id, stream, slot, conn, more) {
                         return false;
                     }
                 }
@@ -454,7 +538,7 @@ impl VaultService {
                         self.prompt
                             .saved(&request.pairing_name, &request.browser, title);
                     }
-                    if !self.emit(id, stream, conn, more) {
+                    if !self.emit(id, stream, slot, conn, more) {
                         return false;
                     }
                 }
@@ -473,7 +557,7 @@ impl VaultService {
                             &CoreBackend::new(&vault),
                         )
                     };
-                    if !self.emit(id, stream, conn, more) {
+                    if !self.emit(id, stream, slot, conn, more) {
                         return false;
                     }
                 }
@@ -604,14 +688,26 @@ mod tests {
     }
 
     fn service() -> (VaultService, std::path::PathBuf) {
+        let (svc, dir, _) = service_with_key();
+        (svc, dir)
+    }
+
+    fn service_with_key() -> (
+        VaultService,
+        std::path::PathBuf,
+        keevo_crypto::AccountSecretKey,
+    ) {
+        // 同一进程中并行的测试各用一个目录
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "keevo-svc-{}-{}",
             std::process::id(),
-            Instant::now().elapsed().as_nanos()
+            NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let params = KdfParams::new(KdfParams::MIN_M_KIB, KdfParams::MIN_T, 1, [5; 16]).unwrap();
-        let (vault, _) = Vault::create(&dir.join("v.sqlite"), "pw", params).unwrap();
+        let (vault, sk) = Vault::create(&dir.join("v.sqlite"), "pw", params).unwrap();
         let svc = VaultService::new(
             Arc::new(Mutex::new(vault)),
             StaticKeypair::generate().unwrap(),
@@ -620,7 +716,117 @@ mod tests {
         )
         .unwrap();
         svc.load_pairings().unwrap();
-        (svc, dir)
+        (svc, dir, sk)
+    }
+
+    const ORIGIN: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
+
+    fn host_hello() -> Vec<u8> {
+        serde_json::to_vec(&HostHello {
+            v: keevo_ipc::message::PROTOCOL_VERSION,
+            client: "native-host".into(),
+            extension_origin: ORIGIN.into(),
+            browser: "dev".into(),
+        })
+        .unwrap()
+    }
+
+    /// 经真实 socket 完成配对，返回扩展一侧的状态机与 socket。
+    fn pair_over_socket(svc: &VaultService) -> (ExtensionClient, UnixStream) {
+        let (server_end, mut client_end) = UnixStream::pair().unwrap();
+        let serving = svc.clone();
+        std::thread::spawn(move || serving.handle(server_end));
+        client_end
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut client = ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "x");
+        write_socket_frame(&mut client_end, &host_hello()).unwrap();
+        write_socket_frame(&mut client_end, &client.start_pairing().unwrap()).unwrap();
+        loop {
+            let frame = read_socket_frame(&mut client_end).unwrap();
+            let (frames, events) = client.on_frame(&frame).unwrap();
+            for f in frames {
+                write_socket_frame(&mut client_end, &f).unwrap();
+            }
+            if events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Paired { .. }))
+            {
+                return (client, client_end);
+            }
+        }
+    }
+
+    fn next_event(client: &mut ExtensionClient, socket: &mut UnixStream) -> Event {
+        let frame = read_socket_frame(socket).unwrap();
+        let (_, events) = client.on_frame(&frame).unwrap();
+        match &events[0] {
+            ClientEvent::Message(keevo_ipc::message::ServerMessage::Event { event }) => *event,
+            other => panic!("应收到事件：{other:?}"),
+        }
+    }
+
+    /// 锁定与解锁之后，已建立的会话收到 `locked` 与 `unlocked` 事件，之后的请求仍能解密（加密与写入的先后一致）。
+    #[test]
+    fn lock_state_is_pushed_to_established_sessions() {
+        let (svc, dir, sk) = service_with_key();
+        let (mut client, mut socket) = pair_over_socket(&svc);
+
+        lock(&svc.vault).lock();
+        svc.push_lock_state();
+        assert_eq!(next_event(&mut client, &mut socket), Event::Locked);
+
+        lock(&svc.vault).unlock("pw", &sk).unwrap();
+        svc.load_pairings().unwrap();
+        svc.push_lock_state();
+        assert_eq!(next_event(&mut client, &mut socket), Event::Unlocked);
+
+        // 事件之后的请求与回答照常
+        let (_, frame) = client.request(keevo_ipc::message::Call::Status).unwrap();
+        write_socket_frame(&mut socket, &frame).unwrap();
+        let reply = read_socket_frame(&mut socket).unwrap();
+        let (_, events) = client.on_frame(&reply).unwrap();
+        assert!(
+            matches!(
+                &events[0],
+                ClientEvent::Message(keevo_ipc::message::ServerMessage::Ok { .. })
+            ),
+            "{events:?}"
+        );
+        drop(socket);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 连接正被处理线程持有时（例如在等用户确认），推送不等待：记下来，由持有者放开之后补发；接连的变化只发最后的状态。
+    #[test]
+    fn lock_state_push_is_deferred_while_the_connection_is_busy() {
+        let (svc, dir, sk) = service_with_key();
+        let (mut client, mut socket) = pair_over_socket(&svc);
+        let slot = {
+            let sessions = lock(&svc.sessions);
+            Arc::clone(&sessions.values().next().unwrap().1)
+        };
+
+        let busy = lock(&slot.conn);
+        lock(&svc.vault).lock();
+        svc.push_lock_state();
+        lock(&svc.vault).unlock("pw", &sk).unwrap();
+        svc.push_lock_state();
+        assert!(slot.pending.load(Ordering::SeqCst));
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        assert!(read_socket_frame(&mut socket).is_err(), "持有期间不应发送");
+        drop(busy);
+
+        assert!(svc.push_pending(&slot));
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        assert_eq!(next_event(&mut client, &mut socket), Event::Unlocked);
+        assert!(!slot.pending.load(Ordering::SeqCst));
+        drop(socket);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// 第三轮评审 H5：对端每隔一会儿送一个字节，也不能把读取拖过截止时间。
@@ -656,16 +862,14 @@ mod tests {
     fn review3_h6_confirmed_pairing_registers_before_paired_is_sent() {
         let (svc, dir) = service();
         let (server_end, mut client_end) = UnixStream::pair().unwrap();
-        let mut conn = ServiceConnection::new(Arc::clone(&svc.key));
-        let origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/";
-        let hello = serde_json::to_vec(&HostHello {
-            v: keevo_ipc::message::PROTOCOL_VERSION,
-            client: "native-host".into(),
-            extension_origin: origin.into(),
-            browser: "dev".into(),
-        })
-        .unwrap();
-        let mut client = ExtensionClient::new(StaticKeypair::generate().unwrap(), origin, "x");
+        let slot = Arc::new(Slot {
+            conn: Mutex::new(ServiceConnection::new(Arc::clone(&svc.key))),
+            pending: AtomicBool::new(false),
+            stream: server_end.try_clone().unwrap(),
+        });
+        let mut conn = lock(&slot.conn);
+        let hello = host_hello();
+        let mut client = ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "x");
         let step = |conn: &mut ServiceConnection, frame: &[u8]| {
             let vault = lock(&svc.vault);
             let mut pairings = lock(&svc.pairings);
@@ -685,7 +889,7 @@ mod tests {
         );
 
         let mut server_stream = server_end.try_clone().unwrap();
-        assert!(svc.emit(7, &mut server_stream, &mut conn, out));
+        assert!(svc.emit(7, &mut server_stream, &slot, &mut conn, out));
         assert!(
             lock(&svc.sessions).contains_key(&7),
             "发送 paired 时会话必须已登记"

@@ -1182,8 +1182,22 @@ fn browser_service_pairs_lists_and_revokes() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 
+    // 锁定与解锁之后，已建立的会话收到事件（spec/ipc.md §5.4）
+    let pushed = |client: &mut ExtensionClient, stream: &mut UnixStream| {
+        let frame = read_socket_frame(stream).unwrap();
+        let (_, mut events) = client.on_frame(&frame).unwrap();
+        match events.remove(0) {
+            ClientEvent::Message(keevo_ipc::message::ServerMessage::Event { event }) => event,
+            other => panic!("应收到事件：{other:?}"),
+        }
+    };
+
     // 锁定时：unlock 请 Keevo.app 解锁（30 秒内只请求一次），open 只显示锁屏；解锁后搜索需要重新允许
     f.vault.lock();
+    assert_eq!(
+        pushed(&mut client, &mut stream),
+        keevo_ipc::message::Event::Locked
+    );
     let wait_for = |line: String| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !prompt.0.lock().unwrap().contains(&line) {
@@ -1225,6 +1239,10 @@ fn browser_service_pairs_lists_and_revokes() {
     assert!(locked_status(&m), "{m:?}");
     wait_for("open 测试扩展 ".into());
     f.vault.unlock("pw".into(), f.secret_key.clone()).unwrap();
+    assert_eq!(
+        pushed(&mut client, &mut stream),
+        keevo_ipc::message::Event::Unlocked
+    );
     assert!(
         is_denied(&call(&mut client, &mut stream, search(false))),
         "再次解锁后需要重新允许搜索"

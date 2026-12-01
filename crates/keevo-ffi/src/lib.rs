@@ -1211,6 +1211,7 @@ impl KeevoVault {
         *self.index() = None;
         *self.pending_import() = None;
         *self.reverified() = None;
+        self.push_lock_state();
     }
 
     /// 全部保险库。
@@ -1851,6 +1852,18 @@ impl KeevoVault {
         self.with_service(|svc| {
             let _ = svc.load_pairings();
         });
+        self.push_lock_state();
+    }
+
+    /// 锁定或解锁之后：向已连接的浏览器扩展推送 `locked` / `unlocked` 事件（`spec/ipc.md` §5.4）。
+    /// 在后台线程中发送，不让调用方（常常是界面线程）等待 socket；线程无法创建时不推送，扩展下次请求时自会得知。
+    fn push_lock_state(&self) {
+        let Some(svc) = self.with_service(Clone::clone) else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("keevo-browser-events".into())
+            .spawn(move || svc.push_lock_state());
     }
 }
 
