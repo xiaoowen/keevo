@@ -1345,7 +1345,62 @@ fn ssh_keys_are_generated_imported_and_listed() {
             "-----BEGIN RSA PRIVATE KEY-----\nAA\n-----END RSA PRIVATE KEY-----".into(),
             None
         )),
-        "unsupported ssh-rsa"
+        "pem "
+    );
+    // ECDSA P-256 与 RSA：导入后"算法"一栏写实际的算法与位数，Agent 中可用；过短的 RSA 与不支持的曲线说明原因
+    for (text, fingerprint, algorithm) in [
+        (
+            include_str!("../../keevo-ssh/src/testdata/ecdsa-p256"),
+            "SHA256:QmA6Xyt5LFTvpgRicOBOVELg7wy7wxwMUfKnnV/8xGY",
+            "ECDSA P-256",
+        ),
+        (
+            include_str!("../../keevo-ssh/src/testdata/rsa-3072"),
+            "SHA256:UMRVEjLBQeQCCCCjJu4fuKG2vwhmiMGxvrOLXUWyefI",
+            "RSA 3072",
+        ),
+    ] {
+        let target = f
+            .vault
+            .create_item(f.vault_id.clone(), "ssh_key".into(), None, algorithm.into())
+            .unwrap();
+        assert_eq!(
+            f.vault
+                .import_ssh_private_key(target.clone(), text.into(), None)
+                .unwrap(),
+            fingerprint
+        );
+        let detail = f.vault.item(target.clone()).unwrap();
+        let value = |label: &str| {
+            detail
+                .fields
+                .iter()
+                .find(|x| x.label == label)
+                .map(|x| x.value.expose().to_string())
+                .unwrap()
+        };
+        assert_eq!(value("算法"), algorithm);
+        assert_eq!(value("指纹"), fingerprint);
+        let status = f.vault.ssh_keys().unwrap();
+        let status = status.iter().find(|k| k.item_id == target).unwrap();
+        assert_eq!(status.problem, None, "{algorithm}");
+        assert_eq!(status.policy.as_deref(), Some("ask"));
+    }
+    assert_eq!(
+        code_of(f.vault.import_ssh_private_key(
+            other.clone(),
+            include_str!("../../keevo-ssh/src/testdata/rsa-1024").into(),
+            None
+        )),
+        "rsa_size 1024"
+    );
+    assert_eq!(
+        code_of(f.vault.import_ssh_private_key(
+            other.clone(),
+            include_str!("../../keevo-ssh/src/testdata/ecdsa-p384").into(),
+            None
+        )),
+        "unsupported ecdsa-sha2-nistp384"
     );
     // 有口令保护的私钥（keevo-ssh 的测试数据，口令 correct horse）：先说明需要口令，口令不对单独说明，
     // 正确时导入；条目中保存的是未加密的 OpenSSH 格式（由保险库加密）

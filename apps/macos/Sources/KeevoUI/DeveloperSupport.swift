@@ -224,7 +224,7 @@ extension AppModel {
             switch code {
             case "encrypted": return .needsPassphrase
             case "wrong_passphrase": return .wrongPassphrase
-            case "unsupported", "cipher", "pem": return .problem(.warning, Self.sshKeyProblem(code: code, detail: detail))
+            case "unsupported", "rsa_size", "cipher", "pem": return .problem(.warning, Self.sshKeyProblem(code: code, detail: detail))
             default: return .problem(.danger, Self.sshKeyProblem(code: code, detail: detail))
             }
         } catch {
@@ -237,6 +237,8 @@ extension AppModel {
         switch alg {
         case "ssh-rsa": "RSA"
         case "ssh-dss": "DSA"
+        case "ecdsa-sha2-nistp384": "ECDSA P-384"
+        case "ecdsa-sha2-nistp521": "ECDSA P-521"
         case let a where a.hasPrefix("ecdsa"): "ECDSA"
         case let a where a.hasPrefix("sk-"): tr("安全密钥（{}）", "\(a)")
         case "": tr("这种")
@@ -250,7 +252,10 @@ extension AppModel {
         case "wrong_passphrase": tr("口令不对，请重新输入。")
         case "pem": tr("请在终端运行 ssh-keygen -p -f <私钥文件> 转换为 OpenSSH 格式（可以保留口令），再导入。")
         case "cipher": tr("暂不支持这种加密方式{}。请在终端运行 ssh-keygen -p -Z aes256-ctr -f <私钥文件> 改用 aes256-ctr，再导入。", "\(detail.isEmpty ? "" : tr("（{}）", "\(detail)"))")
-        case "unsupported": tr("暂不支持 {} 私钥：目前 SSH Agent 只支持 Ed25519。ECDSA 与 RSA 所需的密码学库通过供应链审计后加入。可以在终端运行 ssh-keygen -t ed25519 生成新的 Ed25519 密钥，或在这里直接生成。", "\(algorithmName(detail))")
+        case "unsupported": tr("暂不支持 {} 私钥：SSH Agent 支持 Ed25519、ECDSA P-256 与 2048–8192 位的 RSA。可以在终端运行 ssh-keygen -t ed25519 生成新的 Ed25519 密钥，或在这里直接生成。", "\(algorithmName(detail))")
+        case "rsa_size": detail.isEmpty
+            ? tr("这把 RSA 密钥的长度不在 2048–8192 位之间，SSH Agent 不接受。可以在终端运行 ssh-keygen -t ed25519 生成新的 Ed25519 密钥，或在这里直接生成。")
+            : tr("这把 RSA 密钥是 {} 位，SSH Agent 只接受 2048–8192 位的 RSA 密钥。可以在终端运行 ssh-keygen -t ed25519 生成新的 Ed25519 密钥，或在这里直接生成。", "\(detail)")
         case "missing": tr("还没有私钥：生成新的密钥或导入现有私钥。")
         case "multiple": tr("这个条目中有多个私钥字段，Agent 不知道用哪一个。请删除多余的。")
         default: tr("无法识别的私钥。请粘贴以 -----BEGIN OPENSSH PRIVATE KEY----- 开头的完整内容。")

@@ -74,9 +74,9 @@ pub struct SessionBind {
 /// 会话绑定的验证结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BindCheck {
-    /// 主机密钥的签名有效。
+    /// 主机密钥的签名有效（Ed25519、ECDSA P-256、RSA）。
     Verified,
-    /// 主机密钥的算法不支持，无法验证：只用于显示。
+    /// 主机密钥的算法不支持（例如 ECDSA P-384），无法验证：只用于显示。
     Unverified,
     /// 签名无效。
     Invalid,
@@ -279,35 +279,64 @@ mod tests {
         );
     }
 
+    /// session-bind：Ed25519、ECDSA P-256 与 RSA（rsa-sha2-256/512）的主机密钥验证签名；其他算法只用于显示。
     #[test]
-    fn session_bind_is_verified_with_ed25519_host_keys() {
-        let host = PrivateKey::generate_ed25519("").unwrap();
+    fn session_bind_is_verified_with_supported_host_keys() {
         let sid = b"session identifier".to_vec();
-        let bind = |signature: Vec<u8>, forwarding: bool| {
+        let bind = |host_key: &[u8], signature: &[u8], forwarding: bool| {
             let mut w = Writer::new();
             w.u8(msg::EXTENSION)
                 .string(SESSION_BIND.as_bytes())
-                .string(&host.public_key().blob())
+                .string(host_key)
                 .string(&sid)
-                .string(&signature)
+                .string(signature)
                 .bool(forwarding);
-            w.into_inner()
+            let Request::SessionBind(b) = parse_request(&w.into_inner()).unwrap() else {
+                panic!("应为 session-bind")
+            };
+            b
         };
-        let good = bind(host.sign(&sid), true);
-        let Request::SessionBind(b) = parse_request(&good).unwrap() else {
-            panic!("应为 session-bind")
-        };
-        assert!(b.forwarding);
-        assert_eq!(b.check(), BindCheck::Verified);
-        assert_eq!(b.host_fingerprint(), host.public_key().fingerprint());
-
+        let hosts = [
+            PrivateKey::generate_ed25519("").unwrap(),
+            PrivateKey::parse(include_str!("testdata/ecdsa-p256")).unwrap(),
+            PrivateKey::parse(include_str!("testdata/rsa-3072")).unwrap(),
+        ];
         let other = PrivateKey::generate_ed25519("").unwrap();
-        let Request::SessionBind(b) = parse_request(&bind(other.sign(&sid), false)).unwrap() else {
-            panic!("应为 session-bind")
-        };
-        assert_eq!(b.check(), BindCheck::Invalid);
+        for host in &hosts {
+            let blob = host.public_key().blob();
+            for flags in [
+                crate::key::SSH_AGENT_RSA_SHA2_256,
+                crate::key::SSH_AGENT_RSA_SHA2_512,
+            ] {
+                let b = bind(&blob, &host.sign(&sid, flags).unwrap(), true);
+                assert!(b.forwarding);
+                assert_eq!(
+                    b.check(),
+                    BindCheck::Verified,
+                    "{}",
+                    host.public_key().algorithm()
+                );
+                assert_eq!(b.host_fingerprint(), host.public_key().fingerprint());
+            }
+            // 别的密钥的签名
+            let b = bind(&blob, &other.sign(&sid, 0).unwrap(), false);
+            assert_eq!(b.check(), BindCheck::Invalid);
+        }
 
-        // RSA 主机密钥：无法验证，只用于显示
+        // ECDSA P-384 主机密钥：无法验证，只用于显示
+        let mut p384 = Writer::new();
+        p384.string(b"ecdsa-sha2-nistp384")
+            .string(b"nistp384")
+            .string(&[4; 97]);
+        let b = SessionBind {
+            host_key: p384.into_inner(),
+            session_id: sid.clone(),
+            signature: vec![],
+            forwarding: false,
+        };
+        assert_eq!(b.check(), BindCheck::Unverified);
+        assert_eq!(b.host_algorithm(), "ecdsa-sha2-nistp384");
+        // 结构错误的 RSA 主机密钥（负数的 mpint）：不记录
         let mut rsa = Writer::new();
         rsa.string(b"ssh-rsa")
             .string(&[1, 0, 1])
@@ -318,8 +347,7 @@ mod tests {
             signature: vec![],
             forwarding: false,
         };
-        assert_eq!(b.check(), BindCheck::Unverified);
-        assert_eq!(b.host_algorithm(), "ssh-rsa");
+        assert_eq!(b.check(), BindCheck::Invalid);
     }
 
     #[test]

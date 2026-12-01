@@ -201,8 +201,14 @@ impl SshAgent {
             };
             let reply = match parse_request(&body) {
                 Ok(Request::Identities) => self.identities(),
-                Ok(Request::Sign { key_blob, data, .. }) => match &origin {
-                    Some(origin) => self.sign(origin, key_blob, data, binds.last(), forwarded),
+                Ok(Request::Sign {
+                    key_blob,
+                    data,
+                    flags,
+                }) => match &origin {
+                    Some(origin) => {
+                        self.sign(origin, key_blob, data, flags, binds.last(), forwarded)
+                    }
                     // 来源进程无法识别（已退出）：拒绝
                     None => simple(msg::FAILURE),
                 },
@@ -243,6 +249,7 @@ impl SshAgent {
         origin: &Origin,
         key_blob: &[u8],
         data: &[u8],
+        flags: u32,
         bind: Option<&SessionBind>,
         forwarded: bool,
     ) -> Vec<u8> {
@@ -280,7 +287,7 @@ impl SshAgent {
             agent_keys(&vault)
                 .into_iter()
                 .find(|k| k.item_id == item_id && k.key.public_key().blob() == key_blob)
-                .map(|k| k.key.sign(data))
+                .and_then(|k| k.key.sign(data, flags))
         };
         match signature {
             Some(sig) => {

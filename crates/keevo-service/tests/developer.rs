@@ -285,7 +285,21 @@ const SSH_ADD: &str = "/usr/bin/ssh-add";
 const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 
 fn add_key(env: &Env, title: &str, policy: Option<AgentPolicy>) -> (Id128, String) {
-    let key = PrivateKey::generate_ed25519("me@test").unwrap();
+    add_key_from(
+        env,
+        title,
+        policy,
+        PrivateKey::generate_ed25519("me@test").unwrap(),
+    )
+}
+
+/// 把一把私钥放进新的 SSH 密钥条目（以 Keevo 写出的 OpenSSH 格式保存）。
+fn add_key_from(
+    env: &Env,
+    title: &str,
+    policy: Option<AgentPolicy>,
+    key: PrivateKey,
+) -> (Id128, String) {
     let mut vault = env.vault.lock().unwrap();
     let vid = vault.vaults().unwrap()[0].id;
     let id = vault
@@ -417,6 +431,71 @@ fn ssh_agent_works_with_openssh() {
 
     agent.stop();
     assert!(!sock.exists());
+}
+
+/// ECDSA P-256 与 RSA（ssh-keygen 生成的测试密钥）：`ssh-add -L` 列出，`ssh-keygen -Y sign` 经 Agent 签名
+/// （RSA 由 ssh-keygen 请求 SHA-2），`ssh-keygen -Y verify` 验证通过。
+#[test]
+fn ssh_agent_signs_with_ecdsa_and_rsa() {
+    if !Path::new(SSH_ADD).exists() || !Path::new(SSH_KEYGEN).exists() {
+        eprintln!("没有 OpenSSH 工具，跳过");
+        return;
+    }
+    let env = env();
+    let mut lines = Vec::new();
+    for (title, text) in [
+        (
+            "ECDSA",
+            include_str!("../../keevo-ssh/src/testdata/ecdsa-p256"),
+        ),
+        ("RSA", include_str!("../../keevo-ssh/src/testdata/rsa-3072")),
+    ] {
+        let key = PrivateKey::parse(text).unwrap();
+        let (_, line) = add_key_from(&env, title, Some(AgentPolicy::Unlocked), key);
+        lines.push(line);
+    }
+    // 过短的 RSA 不出现在 Agent 中
+    let mut vault = env.vault.lock().unwrap();
+    let vid = vault.vaults().unwrap()[0].id;
+    let small = vault
+        .create_item(
+            vid,
+            ItemType::SshKey,
+            "过短的 RSA",
+            vec![NewField {
+                kind: FieldKind::SshPrivateKey,
+                label: "私钥".into(),
+                purpose: None,
+                data: FieldData::Text(include_str!("../../keevo-ssh/src/testdata/rsa-1024").into()),
+            }],
+        )
+        .unwrap();
+    vault
+        .set_ssh_agent_policy(small, Some(AgentPolicy::Unlocked))
+        .unwrap();
+    let statuses = keevo_service::agent::key_statuses(&vault).unwrap();
+    drop(vault);
+    let problem = |title: &str| {
+        statuses
+            .iter()
+            .find(|s| s.title == title)
+            .and_then(|s| s.problem.clone())
+    };
+    assert_eq!(problem("ECDSA"), None);
+    assert_eq!(problem("RSA"), None);
+    assert_eq!(problem("过短的 RSA").as_deref(), Some("rsa_size"));
+
+    let (agent, sock) = start_agent(&env);
+    let (ok, listed) = ssh_add_list(&sock);
+    assert!(ok, "{listed}");
+    assert_eq!(listed.lines().count(), 2, "{listed}");
+    for line in &lines {
+        let key_part: Vec<&str> = line.split_whitespace().take(2).collect();
+        assert!(listed.contains(&key_part.join(" ")), "{listed}");
+        assert!(sign_and_verify(&env, &sock, line), "{line}");
+    }
+    assert_eq!(env.prompt.ssh.load(Ordering::SeqCst), 0);
+    agent.stop();
 }
 
 #[test]

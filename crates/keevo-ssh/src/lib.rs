@@ -10,4 +10,4 @@ pub mod agent;
 pub mod key;
 pub mod wire;
 
-pub use key::{KeyError, PrivateKey, PublicKey};
+pub use key::{KeyError, PrivateKey, PublicKey, SSH_AGENT_RSA_SHA2_256, SSH_AGENT_RSA_SHA2_512};

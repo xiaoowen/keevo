@@ -1,4 +1,4 @@
-//! SSH 线上编码（RFC 4251 §5）：`byte`、`boolean`、`uint32`、`string`。
+//! SSH 线上编码（RFC 4251 §5）：`byte`、`boolean`、`uint32`、`string`、`mpint`。
 
 use std::fmt;
 
@@ -11,6 +11,8 @@ pub enum WireError {
     TrailingBytes,
     /// 长度超出范围。
     TooLong,
+    /// `mpint` 是负数（Keevo 只用到非负整数）。
+    Negative,
 }
 
 impl fmt::Display for WireError {
@@ -19,6 +21,7 @@ impl fmt::Display for WireError {
             Self::Truncated => "truncated",
             Self::TrailingBytes => "trailing bytes",
             Self::TooLong => "too long",
+            Self::Negative => "negative mpint",
         })
     }
 }
@@ -78,6 +81,20 @@ impl<'a> Reader<'a> {
         self.take(len)
     }
 
+    /// 非负的 `mpint`（RFC 4251 §5）：返回大端的数值字节，去掉开头的零（零为空）。与 OpenSSH 一样接受
+    /// 开头多余的零字节。
+    ///
+    /// # Errors
+    /// 数据不足时返回 [`WireError::Truncated`]；负数返回 [`WireError::Negative`]。
+    pub fn mpint(&mut self) -> Result<&'a [u8], WireError> {
+        let bytes = self.string()?;
+        if bytes.first().is_some_and(|b| b & 0x80 != 0) {
+            return Err(WireError::Negative);
+        }
+        let start = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len());
+        Ok(bytes.get(start..).unwrap_or_default())
+    }
+
     /// 剩余的字节。
     #[must_use]
     pub fn remaining(&self) -> &'a [u8] {
@@ -135,6 +152,20 @@ impl Writer {
         self
     }
 
+    /// 非负的 `mpint`：`v` 为大端数值（开头的零会被去掉），最高位为 1 时补一个零字节，零写为空串。
+    pub fn mpint(&mut self, v: &[u8]) -> &mut Self {
+        let start = v.iter().position(|&b| b != 0).unwrap_or(v.len());
+        let v = v.get(start..).unwrap_or_default();
+        if v.first().is_some_and(|b| b & 0x80 != 0) {
+            let len = u32::try_from(v.len().saturating_add(1)).unwrap_or(u32::MAX);
+            self.u32(len).u8(0);
+            self.buf.extend_from_slice(v);
+            self
+        } else {
+            self.string(v)
+        }
+    }
+
     /// 原样追加字节。
     pub fn raw(&mut self, v: &[u8]) -> &mut Self {
         self.buf.extend_from_slice(v);
@@ -176,6 +207,30 @@ mod tests {
         assert_eq!(r.u32().unwrap(), 0xdead_beef);
         assert_eq!(r.string().unwrap(), b"ssh-ed25519");
         r.finish().unwrap();
+    }
+
+    /// mpint（RFC 4251 §5 的例子）：0 为空串；最高位为 1 时补零；读取时去掉开头的零，拒绝负数。
+    #[test]
+    fn mpints() {
+        let encode = |v: &[u8]| {
+            let mut w = Writer::new();
+            w.mpint(v);
+            w.into_inner()
+        };
+        assert_eq!(encode(&[]), [0, 0, 0, 0]);
+        assert_eq!(encode(&[0, 0]), [0, 0, 0, 0]);
+        assert_eq!(encode(&[0x09, 0xa3]), [0, 0, 0, 2, 0x09, 0xa3]);
+        assert_eq!(encode(&[0x80]), [0, 0, 0, 2, 0x00, 0x80]);
+        assert_eq!(encode(&[0, 0, 0x80]), [0, 0, 0, 2, 0x00, 0x80]);
+        for v in [&[][..], &[1, 2, 3], &[0xff, 0]] {
+            let bytes = encode(v);
+            assert_eq!(Reader::new(&bytes).mpint().unwrap(), v);
+        }
+        assert_eq!(Reader::new(&[0, 0, 0, 3, 0, 0, 7]).mpint().unwrap(), [7]);
+        assert_eq!(
+            Reader::new(&[0, 0, 0, 1, 0x80]).mpint(),
+            Err(WireError::Negative)
+        );
     }
 
     #[test]

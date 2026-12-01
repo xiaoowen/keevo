@@ -20,8 +20,10 @@
 //! - [`seal`] / [`open`]：加密信封；[`SymmetricKey::wrap_key`] / [`SymmetricKey::unwrap_key`]：密钥包裹。
 //! - [`Handshake`] / [`Transport`]：本地 IPC 的 Noise 握手与传输加密（`spec/ipc.md`）。
 //! - [`openssh_decrypt`]：导入有口令保护的 OpenSSH 私钥（`spec/ssh-agent.md` §3）。
+//! - [`Ed25519SigningKey`]、[`P256SigningKey`]、[`RsaSigningKey`]：SSH Agent 的签名（`spec/ssh-agent.md` §3）。
 
 mod bitwarden;
+mod ecdsa_p256;
 mod ed25519;
 mod envelope;
 mod error;
@@ -37,6 +39,7 @@ mod noise;
 mod openssh;
 mod padding;
 mod random;
+mod rsa_sign;
 mod secret_key;
 mod totp;
 mod two_skd;
@@ -50,6 +53,9 @@ mod vectors;
 
 pub use bitwarden::{
     BITWARDEN_MAX_ARGON2, BITWARDEN_MAX_PBKDF2_ITERATIONS, BitwardenKdf, BitwardenKey,
+};
+pub use ecdsa_p256::{
+    P256_POINT_LEN, P256_SCALAR_LEN, P256SigningKey, p256_point_valid, p256_verify_sha256,
 };
 pub use ed25519::{
     ED25519_PUBLIC_LEN, ED25519_SEED_LEN, ED25519_SIGNATURE_LEN, Ed25519SigningKey, ed25519_verify,
@@ -79,6 +85,7 @@ pub use noise::{
 };
 pub use openssh::{OPENSSH_CIPHER_BLOCK, OPENSSH_CIPHERS, OPENSSH_MAX_ROUNDS, openssh_decrypt};
 pub use random::random_below;
+pub use rsa_sign::{RSA_MAX_BITS, RSA_MIN_BITS, RsaHash, RsaSigningKey, rsa_verify};
 
 /// SHA-256。只用于非秘密值（例如 SSH 公钥指纹，`spec/ssh-agent.md` §3）。
 #[must_use]

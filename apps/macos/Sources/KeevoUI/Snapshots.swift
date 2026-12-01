@@ -149,7 +149,7 @@ public enum Snapshots {
             ImportSshKeySheet(itemId: ids.ssh, text: encryptedKey, needsPassphrase: true, problem: (.danger, AppModel.sshKeyProblem(code: "wrong_passphrase")))
         }
         await shooter.shoot("ssh-import-unsupported", sheet: true) {
-            ImportSshKeySheet(itemId: ids.ssh, text: rsaKey, needsPassphrase: false, problem: (.warning, AppModel.sshKeyProblem(code: "unsupported", detail: "ssh-rsa")))
+            ImportSshKeySheet(itemId: ids.ssh, text: rsaKey, needsPassphrase: false, problem: (.warning, AppModel.sshKeyProblem(code: "unsupported", detail: "ssh-dss")))
         }
         await shooter.shoot("kdf-confirm", sheet: true) {
             KdfConfirmSheet(info: KdfInfo(memoryKib: 4 * 1024 * 1024, iterations: 12, parallelism: 4)) {}

@@ -1,6 +1,6 @@
 # Keevo 加密规范
 
-- **版本**：1.9
+- **版本**：1.10
 - **状态**：**已冻结**（2026-11-18，经四轮模型评审，[处理记录](../docs/reviews/)）。冻结范围与版本规则见 [README.md](README.md)。§8.7 本机密钥包裹与 §8.8 本机记录是本机格式，不参与同步，不在冻结范围内。§8.9 附件（M1.5）于 2026-11-20 冻结，经第五轮评审（预审、正式评审与六次确认，[处理记录](../docs/reviews/)）。
 - **参考实现**：`crates/keevo-crypto`（Rust）
 - **独立实现**：`spec/reference/generate_vectors.py`（Python，基于 argon2-cffi 与 libsodium），用来生成测试向量。
@@ -47,7 +47,7 @@ v0.1 覆盖 M1 本地保险库所需的全部内容：
 **适用范围**：本表与 §10 的 nonce 规则只约束本文定义的格式。另外两处使用其他构造，各自另有规定：
 - 本地 IPC 使用 Noise（X25519、ChaCha20-Poly1305、SHA-256），nonce 是 Noise 规定的递增计数（`ipc.md` §4.1）；
 - 本机密钥包裹使用 P-256 ECDH（由 Secure Enclave 执行）、HKDF-SHA-256 与 XChaCha20-Poly1305（§8.7）。
-- SSH Agent 使用 Ed25519 签名（RFC 8032）与 SHA-256 公钥指纹（`ssh-agent.md` §3）。签名对象由 SSH 协议决定，不涉及本文定义的格式。
+- SSH Agent 使用 Ed25519 签名（RFC 8032）、ECDSA P-256 / SHA-256 签名（FIPS 186-5，k 按 RFC 6979 确定性派生）、RSA PKCS#1 v1.5 / SHA-256 或 SHA-512 签名（RFC 8017，私钥运算盲化，只签名不解密），以及 SHA-256 公钥指纹（`ssh-agent.md` §3）。签名对象由 SSH 协议决定，不涉及本文定义的格式。
 - 导入有口令保护的 OpenSSH 私钥时，按 OpenSSH `PROTOCOL.key` 使用 bcrypt_pbkdf 与 AES-CTR **只做解密**（`ssh-agent.md` §3"导入"）；解密后的私钥以本文定义的格式加密保存，Keevo 从不用这两种构造加密任何数据。
 
 **Unicode 版本**：规范化使用 Unicode 15.1 或更新版本的数据。Unicode 的规范化稳定性策略保证已分配字符的结果不随版本变化。
@@ -552,5 +552,6 @@ ctx(part, index, binding) = { object_type = Attachment (0x04), part, part_index 
 | 1.5 | 2026-11-19 | 新增 §8.9 附件（草案）：附件密钥由 VK 包裹，元数据与内容用信封 v1 封装，内容按 64 KiB 分块，块序号与总块数进入 AAD。没有引入新的密码学构造；`object_type = Attachment`、`part = Chunk` 早已分配，现有信封向量 `attachment_chunk` 覆盖其 AAD 编码。已冻结的格式不变。另：导入 Bitwarden 有密码保护的导出（PBKDF2 / Argon2id、AES-CBC + HMAC，只做解密）与 Keevo 导出文件（`export.md`）使用的原语都在 `keevo-crypto` 中 |
 | 1.6 | 2026-11-20 | 按第五轮预审修订 §8.9（草案）：各部分的精确长度，读入前检查（K3、S1）；"只封装一次"与内容承诺（K13、S2）；元数据只接受规范编码、与引用一致（K12、S3）；回收以"没有引用"或"永久删除已因果稳定"为条件（K14、S4）；重建与换保险库都复制为新附件（K5、K23）；明文元数据（K19）。新增独立实现生成的附件测试向量 `attachment-v1.json`。已冻结的格式与 `crypto-v1.json` 不变 |
 | 1.8 | 2026-11-20 | §8.9 附件冻结（第五轮评审的预审、正式评审与六次确认，处理记录在 docs/reviews/）。字节格式与测试向量不变 |
+| 1.10 | 2026-12-01 | §3 的适用范围：SSH Agent 新增 ECDSA P-256 与 RSA 签名（只签名不解密）。共享格式与测试向量不变 |
 | 1.9 | 2026-11-23 | §8.8 列出本机记录的用途，新增种类 `item_stats`（条目的创建时间与使用统计，列表排序）。本机格式与共享格式不变 |
 | 1.7 | 2026-11-20 | 按第五轮评审：§8.9 回收失败可恢复、打开时删除无主附件只适用于 M1（C4、L5）；重建时区分暂时性错误与永远读不出的附件（问题 5）；§8.8 写明 `ssh_agent` 种类的明文是 ASCII 文本（C5）。字节格式与测试向量不变 |

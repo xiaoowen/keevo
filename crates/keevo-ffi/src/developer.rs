@@ -250,6 +250,7 @@ fn key_error(e: KeyError) -> KeevoError {
         detail: match e {
             KeyError::Unsupported(alg) => alg,
             KeyError::UnsupportedCipher(cipher) => cipher,
+            KeyError::RsaSize(bits) => bits.to_string(),
             _ => String::new(),
         },
     }
@@ -321,7 +322,7 @@ impl KeevoVault {
             FieldKind::Multiline,
         );
         set(None, "指纹", &public.fingerprint(), FieldKind::Text);
-        set(None, "算法", "Ed25519", FieldKind::Select);
+        set(None, "算法", &public.display_name(), FieldKind::Select);
         if !key.comment().is_empty() {
             set(None, "注释", key.comment(), FieldKind::Text);
         }
@@ -503,9 +504,9 @@ impl KeevoVault {
         Ok(key.public_key().fingerprint())
     }
 
-    /// 导入私钥到 SSH 密钥条目，写入私钥、公钥、指纹等字段。返回指纹。接受 OpenSSH 格式（有口令保护时需要
-    /// `passphrase`，口令只用于这次解密，不保存）与未加密的 PKCS#8 PEM（Ed25519）；私钥以未加密的 OpenSSH
-    /// 格式写入条目，由保险库加密保存。私钥没有注释时用条目标题。
+    /// 导入私钥到 SSH 密钥条目，写入私钥、公钥、指纹等字段。返回指纹。接受 Ed25519、ECDSA P-256 与 2048–8192 位
+    /// RSA 的 OpenSSH 格式（有口令保护时需要 `passphrase`，口令只用于这次解密，不保存），以及未加密的 PKCS#8 PEM
+    /// （Ed25519）；私钥以未加密的 OpenSSH 格式写入条目，由保险库加密保存。私钥没有注释时用条目标题。
     ///
     /// # Errors
     /// 私钥无法使用时返回 [`KeevoError::SshKey`]（需要口令为 `encrypted`，口令不对为 `wrong_passphrase`）；

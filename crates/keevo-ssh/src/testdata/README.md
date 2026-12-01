@@ -12,3 +12,10 @@
 | `rsa-legacy-encrypted.pem` | `ssh-keygen -t rsa -b 2048 -N 'correct horse' -m PEM`（旧式加密的 PEM） |
 | `ec.pem` | `ssh-keygen -t ecdsa -b 256 -N '' -m PEM`（SEC1 PEM，不支持的算法） |
 | `ed25519-pkcs8.pem` | `openssl genpkey -algorithm ed25519`（未加密的 PKCS#8） |
+| `ecdsa-p256`、`.pub` | `ssh-keygen -t ecdsa -b 256 -N '' -C ecdsa@keevo`（2026-12-01） |
+| `ecdsa-p256-aes256-ctr` | `ssh-keygen -t ecdsa -b 256 -N 'correct horse' -C ecdsa-enc@keevo` |
+| `rsa-3072`、`.pub` | `ssh-keygen -t rsa -b 3072 -N '' -C rsa@keevo` |
+| `ecdsa-p384` | `ssh-keygen -t ecdsa -b 384 -N '' -C p384@keevo`（不支持的曲线） |
+| `rsa-1024` | `ssh-keygen -t rsa -b 1024 -N '' -C small@keevo`（短于 2048 位，不接受） |
+
+2026-12-01 起支持 ECDSA P-256 与 RSA：`rsa-aes256-ctr` 用口令解开后可以使用；`ec.pem` 与未加密的 RSA PEM 说明转换为 OpenSSH 格式的方法。以上由 OpenSSH 10.2p1 生成。
