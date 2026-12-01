@@ -672,7 +672,7 @@ const send = (msg) => popup.eval(`chrome.runtime.sendMessage(${JSON.stringify(ms
 {
   const page = await open(`${LOCAL}/login`);
   await waitFor(() => page.eval(`document.readyState === "complete"`), "登录页加载");
-  assert.equal((await send({ type: "state" })).version, 3, "与开发服务协商出协议 v3");
+  assert.equal((await send({ type: "state" })).version, 4, "与开发服务协商出协议 v4");
 
   // 搜索全部条目：输入时不打扰用户；点了"在全部条目中搜索"才请 Keevo 允许（开发服务自动允许），之后直接返回
   assert.equal((await send({ type: "search", query: "github", ask: false })).error, "not_authorized");
@@ -760,6 +760,173 @@ const send = (msg) => popup.eval(`chrome.runtime.sendMessage(${JSON.stringify(ms
   await waitFor(() => popup.eval(`document.getElementById("nl-password")?.value.length === 20`), "新建登录页（已生成密码）");
   await shot(popup, "popup-new-login");
   ok("弹窗界面：搜索结果分为当前网站与其他网站，底部入口、生成密码页与新建登录页按设计稿显示");
+}
+
+// 8. 扩展打磨（设计稿"Keevo 扩展打磨：M1 遗留的五项"，协议 v4，spec/ipc.md §5.7）
+
+/**
+ * 聚焦 `id` 的输入框，点击它旁边的图标，返回菜单及其宿主在页面中的位置。与 openMenu 不同，不要求菜单里有条目。
+ */
+async function openMenuAt(page, id) {
+  const input = await waitFor(async () => {
+    await page.eval(`document.getElementById(${JSON.stringify(id)}).focus()`);
+    return page.eval(
+      `(() => { if (document.querySelectorAll("div[popover]").length < 1) return null; const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { right: r.right, top: r.top, height: r.height }; })()`,
+    );
+  }, "输入框旁的图标");
+  let menu = null;
+  for (let attempt = 0; attempt < 3 && !menu; attempt++) {
+    await sleep(150);
+    await click(page, input.right - 16, input.top + input.height / 2);
+    menu = await menuFrame().catch(() => null);
+  }
+  assert.ok(menu, "点击图标后出现菜单");
+  const host = await waitFor(
+    () =>
+      page.eval(
+        `(() => { const hosts = [...document.querySelectorAll("div[popover]")]; if (hosts.length < 2) return null; const r = hosts.at(-1).getBoundingClientRect(); return { x: r.left, y: r.top }; })()`,
+      ),
+    "菜单宿主",
+  );
+  /** 菜单中某个元素的中心在页面中的位置。 */
+  const center = async (selector) => {
+    const r = await waitFor(
+      () =>
+        menu.eval(
+          `(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+        ),
+      `菜单中的 ${selector}`,
+    );
+    return { x: host.x + r.x, y: host.y + r.y };
+  };
+  return { menu, center };
+}
+const armed = (menu) => waitFor(() => menu.eval(`document.body.classList.contains("armed")`), "菜单可用（可见满 500 毫秒）");
+
+{
+  // 上次使用：这个网站有几个登录，经弹窗填充一个之后，它排在最前并带标记
+  const page = await open(`${LOCAL}/login`);
+  await waitFor(() => page.eval(`document.readyState === "complete"`), "登录页加载");
+  const before = (await send({ type: "candidates" })).candidates;
+  assert.ok(before.length >= 3, JSON.stringify(before));
+  const pick = before.at(-1);
+  assert.equal((await send({ type: "fill", itemId: pick.item_id })).fill, "filled");
+  const after = (await send({ type: "candidates" })).candidates;
+  assert.deepEqual([after[0].item_id, after[0].last_used], [pick.item_id, true]);
+  assert.ok(after.slice(1).every((c) => c.last_used === undefined), "只有最近的一个带标记");
+
+  // 页内菜单同样的顺序；条目下方有"搜索全部条目…"，点击后菜单关闭，弹窗下次打开时聚焦搜索
+  const { menu, center } = await openMenuAt(page, "u");
+  await waitFor(() => menu.eval(`!!document.querySelector("button.item .subtitle")`), "菜单条目");
+  assert.equal(await menu.eval(`document.querySelector("button.item .subtitle").textContent`), pick.subtitle);
+  assert.deepEqual(await menu.eval(`[...document.querySelectorAll(".extra button span")].map((e) => e.textContent).filter(Boolean)`), [
+    "搜索全部条目…",
+    "在弹窗中打开",
+  ]);
+  await armed(menu);
+  await shot(page, "menu-search-all");
+  const at = await center(".extra button");
+  await click(page, at.x, at.y);
+  await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "点击后菜单关闭");
+  assert.equal((await send({ type: "state" })).intent, "search");
+  assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");
+  ok("上次使用的登录排在最前并带标记；菜单中的「搜索全部条目…」关闭菜单并请弹窗打开搜索");
+}
+
+{
+  // 注册页的新密码框：图标是"生成密码"，菜单给出一个生成好的密码，填入新密码框与确认框，不动用户名
+  const page = await open(`${LOCAL}/signup`);
+  await waitFor(() => page.eval(`document.readyState === "complete"`), "注册页加载");
+  const { menu, center } = await openMenuAt(page, "p");
+  const value = await waitFor(() => menu.eval(`document.querySelector(".generated .classified")?.textContent ?? null`), "生成的密码");
+  assert.equal([...value].length, 20);
+  assert.equal(await menu.eval(`document.querySelector(".head").textContent`), `为 localhost:${PORT} 生成密码`);
+  assert.match(await menu.eval(`document.querySelector(".meter").getAttribute("aria-label")`), /^强度：(强|很强)$/);
+  // 换一个
+  const again = await center("button.plain");
+  await click(page, again.x, again.y);
+  const second = await waitFor(async () => {
+    const v = await menu.eval(`document.querySelector(".generated .classified")?.textContent ?? null`);
+    return v && v !== value ? v : null;
+  }, "换一个之后的密码");
+  await armed(menu);
+  await shot(page, "menu-generate");
+  const fill = await center("button.primary");
+  await click(page, fill.x, fill.y);
+  await waitFor(async () => (await page.eval(`document.getElementById("p").value`)) === second, "填入生成的密码");
+  assert.deepEqual(await page.eval(`["u", "p", "p2"].map((id) => document.getElementById(id).value)`), ["", second, second]);
+  await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "填入后菜单关闭");
+  ok("注册页的新密码框：菜单给出生成的密码，可以换一个；填入新密码框与确认框，不动用户名");
+}
+
+{
+  // 相似域名：保存 keevobank.localhost 的登录后，keevobonk.localhost 上显示危险提示，不提供搜索，也不能新建登录
+  const SAVED = `http://keevobank.localhost:${PORT}`;
+  const FAKE = `http://keevobonk.localhost:${PORT}`;
+  const real = await open(`${SAVED}/post`);
+  await waitFor(() => real.eval(`document.readyState === "complete"`), "真网站加载");
+  assert.ok((await send({ type: "save_login", username: "bank-user", password: "bank-pass" })).saved);
+
+  const page = await open(`${FAKE}/login`);
+  await waitFor(() => page.eval(`document.readyState === "complete"`), "仿冒网站加载");
+  const c = await send({ type: "candidates" });
+  assert.deepEqual([c.candidates, c.lookalike], [[], { saved: "keevobank.localhost", site: "keevobonk.localhost", kind: "similar" }]);
+  assert.equal((await send({ type: "save_login", username: "x", password: "y" })).error, "lookalike");
+
+  const { menu } = await openMenuAt(page, "u");
+  const banner = await waitFor(
+    () =>
+      menu.eval(
+        `(() => { const b = document.querySelector(".banner.lookalike"); return b ? { title: b.querySelector("strong").textContent, domains: [...b.querySelectorAll(".domain")].map((d) => d.textContent), diff: [...b.querySelectorAll(".diff")].map((d) => d.textContent), extra: document.querySelectorAll(".extra").length, items: document.querySelectorAll(".list button").length } : null; })()`,
+      ),
+    "相似域名提示",
+  );
+  assert.deepEqual(banner, {
+    title: "看起来像 keevobank.localhost，但不是同一个网站",
+    domains: ["keevobonk.localhost", "keevobank.localhost"],
+    diff: ["o", "a"],
+    extra: 0,
+    items: 0,
+  });
+  await shot(page, "menu-lookalike");
+  await pressEscape(page);
+
+  // 提交登录也不提示保存：不把仿冒网站存成新条目
+  const post = await open(`${FAKE}/post`);
+  await waitFor(() => post.eval(`document.readyState === "complete"`), "仿冒网站的登录页加载");
+  await submit(post, { u: "bank-user", p: "typed-into-fake" });
+  await noBar("相似域名的网站上不出现保存栏");
+  ok("相似域名：菜单与弹窗指出它像哪个保存过的网站并标出不同的字符；不提供搜索，不能新建登录，提交后不提示保存");
+}
+
+{
+  // 最近使用：当前网站没有登录、这次解锁后已经允许过搜索时，弹窗列出最近使用的登录（只能在 Keevo 中打开）
+  const page = await open(`http://nologin.localhost:${PORT}/login`);
+  await waitFor(() => page.eval(`document.readyState === "complete"`), "没有登录的网站加载");
+  const c = await send({ type: "candidates" });
+  assert.deepEqual([c.candidates, c.lookalike], [[], undefined]);
+  const recent = (await send({ type: "recent" })).recent;
+  assert.ok(recent.length >= 2 && recent.length <= 5, JSON.stringify(recent));
+  assert.ok(recent.every((r) => r.last_used === undefined));
+  await popup.eval(`window.__beforeReload2 = true; location.reload()`);
+  await waitFor(() => popup.eval(`!window.__beforeReload2 && !!document.querySelector(".others.recent .title")`), "弹窗中的最近使用");
+  const ui = await popup.eval(`({
+    label: document.querySelector(".others.recent .section-label").textContent,
+    titles: [...document.querySelectorAll(".others.recent .title")].map((e) => e.textContent),
+    first: document.querySelector(".others.recent .item.selected button.fill").getAttribute("aria-label"),
+    empty: document.querySelector(".rows .muted").textContent,
+  })`);
+  assert.equal(ui.label, "最近使用");
+  assert.deepEqual(ui.titles, recent.map((r) => r.title));
+  assert.equal(ui.first, `在 Keevo 中打开 ${recent[0].title}`);
+  assert.equal(ui.empty, "当前网站没有匹配的登录。");
+  if (process.env.KEEVO_SHOTS) {
+    const { targetInfos } = await browser.send("Target.getTargets");
+    const t = targetInfos.find((x) => x.url.endsWith("/popup.html"));
+    await browser.send("Target.activateTarget", { targetId: t.targetId });
+  }
+  await shot(popup, "popup-recent");
+  ok("最近使用：当前网站没有登录时，弹窗列出最近使用的登录，第一个可以回车在 Keevo 中打开");
 }
 
 console.log(`全部通过（${checks} 项）`);

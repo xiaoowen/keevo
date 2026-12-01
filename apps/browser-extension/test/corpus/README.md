@@ -14,8 +14,8 @@
 }
 ```
 
-- `icons`：聚焦各字段后应出现的 Keevo 图标类别：`login`、`otp`，`null` 表示不出现。
-- `fills`：从某个字段的菜单（`anchor`）或从弹窗（`anchor` 为 `null`）填充后，各字段应有的值。`kind` 默认 `login`，验证码框为 `otp`；`outcome` 默认 `filled`。
+- `icons`：聚焦各字段后应出现的 Keevo 图标类别：`login`、`otp`、`generate`（注册或修改密码表单中的新密码框），`null` 表示不出现。
+- `fills`：从某个字段的菜单（`anchor`）或从弹窗（`anchor` 为 `null`）填充后，各字段应有的值。`kind` 默认 `login`，验证码框为 `otp`，`generate` 表示填入生成的密码（值为 `$P`）；`outcome` 默认 `filled`。
 - `$U`、`$P`、`$T` 为测试用的用户名、密码与一次性密码。
 - `focusWait`（可选）：聚焦后等多久再检查，单位毫秒，默认 250。用于聚焦后才变为可见的输入框。
 - 选择器中的 ` >>> ` 表示进入开放的 shadow root；`#id[attr]` 表示读取属性而不是值。

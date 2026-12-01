@@ -7,11 +7,11 @@
 <script type="application/json" id="keevo-expect">
 {
   "title": "注册页",
-  "pattern": "新密码与确认密码都标为 new-password：密码框不显示图标",
+  "pattern": "新密码与确认密码都标为 new-password：密码框显示生成密码的图标，生成的密码填入两个框、不动用户名",
   "icons": {
     "#user": "login",
-    "#pass": null,
-    "#pass2": null
+    "#pass": "generate",
+    "#pass2": "generate"
   },
   "fills": [
     {
@@ -20,6 +20,15 @@
         "#user": "$U",
         "#pass": "$P",
         "#pass2": ""
+      }
+    },
+    {
+      "anchor": "#pass",
+      "kind": "generate",
+      "expect": {
+        "#user": "",
+        "#pass": "$P",
+        "#pass2": "$P"
       }
     }
   ]

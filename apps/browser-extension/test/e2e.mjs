@@ -151,14 +151,20 @@ m = await call(host, client, "fill", { item_id: itemId, url: "https://github.com
 assert.equal(m.error.code, "url_mismatch");
 m = await call(host, client, "candidates", { url: "https://github.com.evil.example/login" });
 assert.equal(m.result.items.length, 0);
-ok("钓鱼网址既无候选，也拿不到凭据");
+// v4：保存的网址被放在前面当子域名，Keevo 指出它像哪个保存过的网站（spec/ipc.md §5.7）
+assert.deepEqual(m.result.lookalike, { saved: "github.com", site: "evil.example", kind: "embedded" });
+m = await call(host, client, "candidates", { url: "https://glthub.com/login" });
+assert.deepEqual([m.result.items.length, m.result.lookalike], [0, { saved: "github.com", site: "glthub.com", kind: "similar" }]);
+m = await call(host, client, "candidates", { url: "https://unrelated.example.org/" });
+assert.deepEqual(m.result, { items: [] }, "不像任何保存过的网站时没有 lookalike");
+ok("钓鱼网址既无候选，也拿不到凭据；v4 指出它像哪个保存过的网站");
 
 m = await call(host, client, "candidates", { url: "http://localhost:3000/" });
 assert.equal(m.result.items.length, 1);
 ok("本地开发服务按端口匹配");
 
 // ---- 协议 v2：保存与更新（spec/ipc.md §5.5；开发服务自动确认更新）
-assert.equal(client.version(), 3, "默认按最新的协议 v3");
+assert.equal(client.version(), 4, "默认按最新的协议 v4");
 m = await call(host, client, "save", { url: "https://news.example/login?x=1", username: "reader", password: "saved-pass" });
 const savedId = m.result.item_id;
 assert.match(savedId, /^[0-9a-f]{32}$/);
@@ -180,6 +186,8 @@ m = await call(host, client, "status");
 assert.deepEqual(m.result, { locked: false, touch_id: false });
 m = await call(host, client, "search", { query: "news", ask: false });
 assert.equal(m.error.code, "not_authorized", "没有允许时不询问");
+m = await call(host, client, "recent");
+assert.equal(m.error.code, "not_authorized", "v4：没有允许过搜索时不给最近使用，也不询问");
 m = await call(host, client, "search", { query: "news", ask: true });
 assert.deepEqual(m.result.items.map((i) => i.title), ["news.example"]);
 m = await call(host, client, "search", { query: "演示", ask: false });
@@ -189,6 +197,11 @@ assert.deepEqual(m.result, { locked: false, touch_id: false });
 m = await call(host, client, "unlock");
 assert.equal(m.result.locked, false);
 ok("v3：搜索全部条目第一次需要允许；open 与 unlock 返回状态（含 touch_id）");
+// ---- 协议 v4：最近使用（spec/ipc.md §5.7）。前面依次取用过 GitHub、news.example、GitHub
+m = await call(host, client, "recent");
+assert.deepEqual(m.result.items.map((i) => i.title), ["GitHub（演示）", "news.example"]);
+assert.ok(m.result.items.every((i) => !("last_used" in i)), "recent 的条目不带 last_used");
+ok("v4：允许搜索之后给出最近使用的登录，最近的在前");
 await host.close();
 client.free();
 
@@ -212,7 +225,10 @@ assert.equal(events[0].type, "established");
 assert.throws(() => v1.request(JSON.stringify({ method: "save", params: { url: "https://a.example/", username: "", password: "p" } })));
 m = await call(host, v1, "status");
 assert.deepEqual(m.result, { locked: false }, "v1 会话的状态没有 touch_id");
-ok("v1 会话照常可用（配对与版本无关），但不能发送 v2 的 save");
+m = await call(host, v1, "candidates", { url: "https://glthub.com/login" });
+assert.deepEqual(m.result, { items: [] }, "v1 会话的结果没有 lookalike");
+assert.throws(() => v1.request(JSON.stringify({ method: "recent" })));
+ok("v1 会话照常可用（配对与版本无关），但不能发送 v2 的 save，也没有 v4 的内容");
 await host.close();
 
 // ---- 没有配对记录的扩展被拒绝

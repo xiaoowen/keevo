@@ -6,9 +6,10 @@
 // - 菜单只拿到条目概要；凭据由 Service Worker 直接发给发起菜单的那个帧，不经过这里。
 
 import { t } from "./i18n.js";
-import { lockGlyph, logoMark, siteIcon } from "./brand.js";
+import { glyph, lockGlyph, logoMark, siteIcon } from "./brand.js";
 import { createGuard } from "./guard.js";
-import type { Candidate, MenuInit, MenuRequest, MenuResponse } from "./types.js";
+import { classifiedPassword, lookalikeBanner, strengthMeter } from "./shared.js";
+import type { Candidate, MenuInit, MenuRequest, MenuResponse, Recipe } from "./types.js";
 
 const root = document.getElementById("app") as HTMLElement;
 
@@ -54,6 +55,29 @@ const ERRORS: Record<string, string> = {
   failed: t("填充没有完成，请重试。"),
 };
 
+/** 生成方式：沿用弹窗里设定的（弹窗与菜单同属扩展的来源，共用 localStorage）；没有设定过时用默认值。 */
+function savedRecipe(): Recipe {
+  let g: { kind?: string; length?: number; digits?: boolean; symbols?: boolean; words?: number; capitalize?: boolean; number?: boolean } = {};
+  try {
+    g = JSON.parse(localStorage.getItem("generator") ?? "{}") as typeof g;
+  } catch {
+    // 读不到时用默认值
+  }
+  return g.kind === "passphrase"
+    ? { kind: "passphrase", words: g.words ?? 5, capitalize: g.capitalize ?? false, number: g.number ?? true }
+    : { kind: "password", length: g.length ?? 20, digits: g.digits ?? true, symbols: g.symbols ?? true };
+}
+
+/** 生成方式的一句话说明。 */
+function recipeSummary(r: Recipe): string {
+  if (r.kind === "passphrase") return t("{} 个单词的口令短语", String(r.words));
+  const parts = r.digits && r.symbols ? t("字母、数字与符号") : r.digits ? t("字母与数字") : r.symbols ? t("字母与符号") : t("字母");
+  return t("{} 位，{}", String(r.length), parts);
+}
+
+let generated: { value: string; entropy: number } | null = null;
+let generateFailed = false;
+
 let init: MenuInit | null = null;
 let pendingConfirm: string | null = null;
 let busy = false;
@@ -70,13 +94,17 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
   root.replaceChildren();
   if (!init) return;
   const head = el("div", undefined, "head");
-  head.append(
-    logoMark(16),
-    el("span", init.kind === "otp" ? t("一次性密码填入") : t("填充到"), "label"),
-    el("span", host(init.origin), "site"),
-  );
+  if (init.kind === "generate") head.append(logoMark(16), el("span", t("为 {} 生成密码", host(init.origin)), "label site"));
+  else {
+    head.append(
+      logoMark(16),
+      el("span", init.kind === "otp" ? t("一次性密码填入") : t("填充到"), "label"),
+      el("span", host(init.origin), "site"),
+    );
+  }
   root.append(head);
-  if (init.message) {
+  if (init.kind === "generate") renderGenerator(init);
+  else if (init.message) {
     const message = el("p", undefined, "message");
     if (init.message === "locked") message.append(lockGlyph(15));
     message.append(el("span", MESSAGES[init.message] ?? MESSAGES.error));
@@ -91,7 +119,10 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
       root.append(warn);
     }
     const items = init.candidates;
-    if (items.length === 0) {
+    if (items.length === 0 && init.lookalike) {
+      // 网址像一个保存过的网站：危险级别的提示，并排显示两个网址（设计稿"相似域名提示"）
+      root.append(lookalikeBanner(init.lookalike, host(init.origin)));
+    } else if (items.length === 0) {
       // 没有匹配时提醒仿冒网站的可能（设计稿"钓鱼网站"）：用警示样式，而不是普通的灰字
       const warn = el("div", undefined, "banner warning");
       warn.append(
@@ -104,7 +135,12 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
     list.setAttribute("role", "listbox");
     items.forEach((c) => list.append(row(c)));
     root.append(list);
-    if (items.length > 0) root.append(keys());
+    if (init.canSearch) {
+      // 其他网站的条目不能在这里填充：搜索在弹窗中进行（设计稿"搜索全部条目"）
+      root.append(extra(glyph("search", 15, 1.8), t("搜索全部条目…"), "search"));
+    }
+    if (items.length > 0) root.append(keys([["↑", "↓"], t("选择")], [["↩"], t("填充")]));
+    else if (init.canSearch) root.append(keys([["↩"], t("打开")]));
   }
   if (note) root.append(el("p", note.text, `banner ${note.kind}`));
   updateReady();
@@ -112,8 +148,8 @@ function render(note?: { kind: "info" | "danger"; text: string }): void {
   void ask({ type: "menu_size", height: Math.ceil(root.getBoundingClientRect().height) });
 }
 
-/** 底部的按键提示：键帽 + 文字（与 Keevo.app 的快速访问面板一致）。 */
-function keys(): HTMLElement {
+/** 底部的按键提示：键帽 + 文字（与 Keevo.app 的快速访问面板一致）。最后总是 esc 关闭。 */
+function keys(...hints: [string[], string][]): HTMLElement {
   const bar = el("p", undefined, "keys");
   const hint = (caps: string[], text: string, cls?: string): HTMLElement => {
     const group = el("span", undefined, cls);
@@ -121,8 +157,90 @@ function keys(): HTMLElement {
     group.append(el("span", text));
     return group;
   };
-  bar.append(hint(["↑", "↓"], t("选择")), hint(["↩"], t("填充")), hint(["esc"], t("关闭"), "end"));
+  for (const [caps, text] of hints) bar.append(hint(caps, text));
+  bar.append(hint(["esc"], t("关闭"), "end"));
   return bar;
+}
+
+/** 条目下方的一行：关闭菜单，在弹窗中继续（搜索全部条目，或调整生成密码的长度与字符）。 */
+function extra(icon: SVGSVGElement, text: string, intent: "search" | "generate"): HTMLElement {
+  const box = el("div", undefined, "extra");
+  const b = el("button", undefined, "item");
+  b.type = "button";
+  const slot = el("span", undefined, "extra-icon");
+  slot.append(icon);
+  b.append(slot, el("span", text, "extra-text"), el("span", t("在弹窗中打开"), "extra-hint"));
+  b.addEventListener("click", (e) => {
+    if (!guard.check(e)) return;
+    void ask({ type: "menu_popup", intent });
+  });
+  box.append(b);
+  return box;
+}
+
+/** 新密码框旁的菜单：一个生成好的密码，可以换一个或填入（设计稿"注册页的新密码框 · 生成密码"）。 */
+function renderGenerator(m: MenuInit): void {
+  const recipe = savedRecipe();
+  const value = el("div", undefined, "generated");
+  if (generated) value.append(classifiedPassword(generated.value));
+  else value.textContent = generateFailed ? t("没有生成出来，请重试。") : "…";
+  const strength = el("div", undefined, "strength");
+  if (generated) strength.append(strengthMeter(generated.entropy));
+  strength.append(el("span", recipeSummary(recipe), "summary"));
+  const again = el("button", undefined, "plain");
+  again.type = "button";
+  again.append(glyph("refresh", 13), document.createTextNode(t("换一个")));
+  again.addEventListener("click", () => void regenerate());
+  const fill = el("button", t("填入"), "primary");
+  fill.type = "button";
+  fill.dataset.primary = "";
+  const enter = el("span", "↩", "return");
+  enter.setAttribute("aria-hidden", "true");
+  fill.append(enter);
+  // 嵌在其他网站页面中的表单：生成的密码不交给它
+  fill.disabled = busy || !generated || m.crossSite;
+  fill.addEventListener("click", (e) => {
+    if (!guard.check(e) || busy || !generated) return;
+    void fillGenerated(generated.value);
+  });
+  const buttons = el("div", undefined, "buttons");
+  buttons.append(again, fill);
+  root.append(value, strength, buttons);
+  root.append(
+    el(
+      "p",
+      m.crossSite
+        ? t("这个表单嵌在 {} 的页面中，不能在这里填入。", String(m.topOrigin ? host(m.topOrigin) : t("另一个网站")))
+        : t("填到这个页面的新密码框与确认框。提交后 Keevo 会询问是否保存。"),
+      m.crossSite ? "banner warning" : "hint",
+    ),
+  );
+  root.append(extra(glyph("settings", 15, 1.8), t("长度与字符…"), "generate"), keys([["↩"], t("填入")]));
+}
+
+async function regenerate(): Promise<void> {
+  const r = await ask({ type: "menu_generate", recipe: savedRecipe() });
+  generated = r.generated ?? null;
+  generateFailed = !generated;
+  render();
+  focusFirst();
+}
+
+async function fillGenerated(password: string): Promise<void> {
+  busy = true;
+  render();
+  const r = await ask({ type: "menu_fill_generated", password });
+  busy = false;
+  // 成功时菜单随即关闭；走到这里说明没有填上
+  if (r.fill !== "filled") render({ kind: "danger", text: ERRORS[r.error ?? r.fill ?? "failed"] ?? ERRORS.failed ?? "" });
+}
+
+/** 可以用 ↑↓ 走到的按钮。 */
+const NAV = "button.item, button.plain, button.primary";
+
+/** 把焦点放到主要操作上：主按钮，否则第一行。 */
+function focusFirst(): void {
+  (document.querySelector<HTMLButtonElement>("button[data-primary]:not(:disabled)") ?? document.querySelector<HTMLButtonElement>(NAV))?.focus();
 }
 
 function row(c: Candidate): HTMLElement {
@@ -171,7 +289,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button.item"));
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(NAV)).filter((b) => !b.disabled);
   if (buttons.length === 0) return;
   e.preventDefault();
   const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
@@ -179,7 +297,7 @@ document.addEventListener("keydown", (e) => {
   buttons[next]?.focus();
 });
 addEventListener("focus", () => {
-  if (document.activeElement === document.body) document.querySelector<HTMLButtonElement>("button.item")?.focus();
+  if (document.activeElement === document.body) focusFirst();
 });
 
 /** 菜单打开时 Keevo 已锁定或还在连接：每秒重新取一次，解锁后直接显示条目（安装后的反馈：解锁后菜单停在"已锁定"）。 */
@@ -195,7 +313,8 @@ async function load(): Promise<void> {
     if (JSON.stringify(next) !== JSON.stringify(init)) {
       init = next;
       render();
-      document.querySelector<HTMLButtonElement>("button.item")?.focus();
+      focusFirst();
+      if (init?.kind === "generate" && !generated) void regenerate();
     }
     if (!init?.message || !WAITING.has(init.message) || Date.now() - started > RETRY_FOR_MS) return;
     await new Promise((resolve) => setTimeout(resolve, RETRY_MS));

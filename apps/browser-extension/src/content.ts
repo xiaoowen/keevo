@@ -16,7 +16,8 @@
   if (scope[FLAG]) return;
   scope[FLAG] = true;
 
-  type Kind = "login" | "otp";
+  /** generate：注册或修改密码表单中的新密码框，菜单给出一个生成好的密码。 */
+  type Kind = "login" | "otp" | "generate";
   type FillOutcome = "filled" | "origin_changed" | "no_password_field" | "no_field";
 
   interface FillMessage {
@@ -34,6 +35,8 @@
     type: "fill_new_password";
     origin: string;
     password: string;
+    /** 页内菜单发起：只填菜单锚点所在的表单。 */
+    anchored?: boolean;
   }
   type Incoming =
     | FillMessage
@@ -264,7 +267,8 @@
     if (!(target instanceof HTMLInputElement) || target.disabled || target.readOnly) return null;
     const ac = autocomplete(target);
     if (ac.includes("one-time-code")) return "otp";
-    if (target.type === "password") return ac.includes("new-password") && !loginLikeNewPassword(target) ? null : "login";
+    // 新密码框（注册、修改密码）：给出生成的密码；登录页误标为 new-password 的唯一密码框仍按登录处理
+    if (target.type === "password") return ac.includes("new-password") && !loginLikeNewPassword(target) ? "generate" : "login";
     if (!TEXTUAL.has(target.type) && target.type !== "number") return null;
     if (ac.includes("username")) return "login";
     const hint = hintOf(target);
@@ -339,7 +343,9 @@
 
   function showIcon(field: HTMLInputElement): void {
     // 内容脚本不能使用模块导入：文字取自 _locales（按浏览器的界面语言）
-    const label = chrome.i18n.getMessage(anchorKind === "otp" ? "fillOtpWithKeevo" : "fillWithKeevo");
+    const label = chrome.i18n.getMessage(
+      anchorKind === "otp" ? "fillOtpWithKeevo" : anchorKind === "generate" ? "generateWithKeevo" : "fillWithKeevo",
+    );
     if (icon) {
       icon.button.setAttribute("aria-label", label);
       icon.button.title = label;
@@ -532,7 +538,9 @@
    */
   function fillNewPassword(m: FillNewPasswordMessage): FillOutcome {
     if (location.origin !== m.origin) return "origin_changed";
-    const all = deepQuery<HTMLInputElement>(document, 'input[type="password"]').filter(editable);
+    if (m.anchored && !anchor) return "no_password_field";
+    const scope = m.anchored && anchor ? outerScope(anchor) : document;
+    const all = deepQuery<HTMLInputElement>(scope, 'input[type="password"]').filter(editable);
     const fresh = all.filter((el) => autocomplete(el).includes("new-password"));
     const targets = fresh.length > 0 ? fresh : all.length >= 3 ? all.slice(1) : all;
     if (targets.length === 0) return "no_password_field";

@@ -337,14 +337,6 @@ button.tool svg { color: var(--kv-fg-secondary); }
   background: var(--kv-bg-sunken);
 }
 .gen-value output { flex: 1; min-width: 0; font: var(--kv-type-mono-large); word-break: break-all; }
-.classified .digit { color: var(--kv-secret-digit); }
-.classified .symbol { color: var(--kv-secret-symbol); }
-.meter { display: flex; align-items: center; gap: var(--kv-space-1); margin-top: var(--kv-space-2); font: var(--kv-type-footnote); }
-.meter .bar { width: 18px; height: 4px; border-radius: 2px; background: var(--kv-bg-sunken); }
-.meter.danger .bar.on, .meter.danger .level { background-color: var(--kv-status-danger-fg); color: var(--kv-status-danger-fg); }
-.meter.warning .bar.on, .meter.warning .level { background-color: var(--kv-status-warning-fg); color: var(--kv-status-warning-fg); }
-.meter.success .bar.on, .meter.success .level { background-color: var(--kv-status-success-fg); color: var(--kv-status-success-fg); }
-.meter .level { background: none !important; font-weight: 600; margin-left: var(--kv-space-1); }
 .gen-row > span:first-child { flex: none; }
 .gen-row input[role="switch"] { margin-left: auto; }
 .gen-row input[type="range"] { flex: 1; height: auto; margin: 0; padding: 0; border: 0; background: transparent; accent-color: var(--kv-accent-fill); }
@@ -413,3 +405,19 @@ input[role="switch"]:focus-visible { outline-offset: 2px; }
 .password-row:focus-within { outline: 2px solid var(--kv-focus-ring); }
 .password-row input:focus-visible { outline: none; }
 .password-row button.icon-button { width: 24px; height: 24px; min-height: 24px; border-radius: var(--kv-radius-sm); }
+
+/* "上次使用"：几个登录中最近用过的那个 */
+.title .tag {
+  margin-left: var(--kv-space-1-5);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font: var(--kv-type-caption);
+  font-weight: 500;
+  color: var(--kv-fg-secondary);
+  background: var(--kv-bg-sunken);
+  vertical-align: 1px;
+}
+.item.selected .title .tag { color: var(--kv-fg-on-accent); background: color-mix(in srgb, var(--kv-fg-on-accent) 20%, transparent); }
+/* 最近使用：与当前网站的提示之间留一条分隔 */
+.others.recent { margin-top: var(--kv-space-2); padding-top: var(--kv-space-2); border-top: 1px solid var(--kv-border-subtle); }
+.rows > .banner.lookalike { margin: 0; }

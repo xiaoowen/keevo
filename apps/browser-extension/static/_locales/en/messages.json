@@ -13,5 +13,8 @@
   },
   "fillOtpWithKeevo": {
     "message": "Fill one-time password with Keevo"
+  },
+  "generateWithKeevo": {
+    "message": "Generate a password with Keevo"
   }
 }

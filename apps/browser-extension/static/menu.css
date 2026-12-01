@@ -58,3 +58,48 @@ body.armed button.item:hover .confirm, button.item:focus-visible .confirm { colo
 body.armed button.item:hover .site-icon, button.item:focus-visible .site-icon { box-shadow: 0 0 0 1px color-mix(in srgb, var(--kv-fg-on-accent) 35%, transparent); }
 button.item:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 1px; }
 button.item:disabled { opacity: 0.55; }
+
+/* 条目下方的一行（搜索全部条目…、长度与字符…）：点击后在弹窗中继续 */
+.extra { padding: var(--kv-space-1) var(--kv-space-1-5); border-top: 1px solid var(--kv-border-subtle); }
+.extra-icon { display: grid; place-items: center; width: 28px; height: 28px; flex: none; color: var(--kv-fg-secondary); }
+.extra-text { flex: 1; }
+.extra-hint { font: var(--kv-type-caption); color: var(--kv-fg-secondary); white-space: nowrap; }
+body.armed button.item:hover .extra-icon, button.item:focus-visible .extra-icon,
+body.armed button.item:hover .extra-hint, button.item:focus-visible .extra-hint { color: color-mix(in srgb, var(--kv-fg-on-accent) 88%, transparent); }
+.list:empty + .extra { border-top: 0; }
+
+/* 生成密码 */
+.label.site { margin-right: 0; }
+.generated {
+  margin: 2px var(--kv-space-2) 0;
+  padding: 10px var(--kv-space-3);
+  border-radius: var(--kv-radius-md);
+  background: var(--kv-bg-sunken);
+  font: 15px/22px var(--kv-font-mono);
+  letter-spacing: 0.5px;
+  word-break: break-all;
+}
+.strength { display: flex; align-items: center; gap: var(--kv-space-2); padding: var(--kv-space-2) var(--kv-space-3) 0; font: var(--kv-type-footnote); color: var(--kv-fg-secondary); }
+.strength .meter { margin-top: 0; }
+.buttons { display: flex; gap: var(--kv-space-2); padding: 10px var(--kv-space-2) var(--kv-space-2); }
+button.plain, button.primary {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--kv-space-1-5);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--kv-radius-sm);
+  font: var(--kv-type-body);
+  cursor: pointer;
+}
+button.plain { border: 1px solid var(--kv-border-control); background: var(--kv-bg-raised); }
+button.plain:hover { background: var(--kv-bg-hover); }
+button.primary { flex: 1; background: var(--kv-accent-fill); color: var(--kv-fg-on-accent); font-weight: 600; }
+body.armed button.primary:hover { background: var(--kv-accent-fill-hover); }
+button.primary .return { font-weight: 500; opacity: 0.88; }
+button.primary:disabled, body:not(.armed) button.primary { opacity: 0.55; cursor: default; }
+button.plain:focus-visible, button.primary:focus-visible { outline: 2px solid var(--kv-focus-ring); outline-offset: 2px; }
+.hint { padding: 0 var(--kv-space-3) 10px; font: var(--kv-type-footnote); line-height: 17px; color: var(--kv-fg-secondary); }

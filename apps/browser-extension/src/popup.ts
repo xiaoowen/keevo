@@ -12,7 +12,8 @@
 
 import { LANG, t } from "./i18n.js";
 import { glyph, lockGlyph, logoMark, siteIcon } from "./brand.js";
-import type { Candidate, PopupRequest, PopupResponse, Recipe, SasWord, ViewState } from "./types.js";
+import { lookalikeBanner } from "./shared.js";
+import type { Candidate, Lookalike, PopupRequest, PopupResponse, Recipe, SasWord, ViewState } from "./types.js";
 
 const root = document.getElementById("app") as HTMLElement;
 
@@ -60,6 +61,7 @@ const ERRORS: Record<string, string> = {
   unsupported: t("这个版本的 Keevo 不支持这项操作，请更新 Keevo。"),
   bad_request: t("通信出错，请重试。"),
   protocol: t("通信出错，请重试。"),
+  lookalike: t("这个网址像一个保存过的网站，不能在这里新建登录。请先核对地址栏。"),
   failed: t("操作没有完成，请重试。"),
 };
 
@@ -98,6 +100,10 @@ interface View {
   version: number;
   page: Page;
   candidates: Candidate[];
+  /** v4：当前网站没有匹配的登录，但网址像一个保存过的网站。 */
+  lookalike: Lookalike | null;
+  /** v4：最近使用的登录（当前网站没有登录、且这次解锁后允许过搜索时才有）。 */
+  recent: Candidate[];
   origin: string;
   query: string;
   selected: number;
@@ -153,6 +159,8 @@ const view: View = {
   version: 1,
   page: "list",
   candidates: [],
+  lookalike: null,
+  recent: [],
   origin: "",
   query: "",
   selected: 0,
@@ -442,6 +450,8 @@ function renderItems(): void {
     } else if (e.key === "Enter") {
       const c = items[view.selected];
       if (c && !view.busy) void fill(c);
+      // 当前网站没有登录时，回车在 Keevo 中打开最近使用的第一个
+      else if (!c && view.query.trim() === "" && view.recent[0]) void openInKeevo(view.recent[0].item_id);
     }
   };
   const searchBox = el("div", undefined, "search");
@@ -476,7 +486,8 @@ function renderList(list: HTMLElement): void {
   const current = el("div", undefined, "rows");
   current.setAttribute("role", "listbox");
   current.setAttribute("aria-label", t("当前网站的登录"));
-  if (view.candidates.length === 0) current.append(el("p", t("当前网站没有匹配的登录。"), "muted"));
+  if (view.candidates.length === 0 && view.lookalike) current.append(lookalikeBanner(view.lookalike, host()));
+  else if (view.candidates.length === 0) current.append(el("p", t("当前网站没有匹配的登录。"), "muted"));
   else if (items.length === 0) current.append(el("p", t("当前网站没有符合搜索的登录。"), "muted"));
   items.forEach((c, i) => {
     const selected = i === view.selected;
@@ -485,7 +496,10 @@ function renderList(list: HTMLElement): void {
     row.setAttribute("aria-selected", String(selected));
     const main = el("div", undefined, "item-main");
     const text = el("div", undefined, "text");
-    text.append(highlighted(c.title, "title"), el("div", c.subtitle, "subtitle"));
+    const title = highlighted(c.title, "title");
+    // 几个登录中上次用的那个（排在最前）
+    if (c.last_used) title.append(el("span", t("上次使用"), "tag"));
+    text.append(title, el("div", c.subtitle, "subtitle"));
     const fillButton = button(t("填充"), () => void fill(c), "fill");
     fillButton.disabled = view.busy;
     if (selected) {
@@ -506,6 +520,41 @@ function renderList(list: HTMLElement): void {
   });
   list.append(current);
   if (searching) list.append(otherSites());
+  else if (view.candidates.length === 0 && !view.lookalike && view.recent.length > 0) list.append(recentItems());
+}
+
+/** 最近使用的登录（v4 `recent`）：当前网站没有登录时显示，只能在 Keevo 中打开。第一个可以按回车打开。 */
+function recentItems(): HTMLElement {
+  const box = el("div", undefined, "others recent");
+  box.append(el("div", t("最近使用"), "section-label"));
+  const rows = el("div", undefined, "rows");
+  rows.setAttribute("aria-label", t("最近使用的条目"));
+  view.recent.forEach((c, i) => {
+    const text = el("div", undefined, "text");
+    text.append(el("div", c.title, "title"), el("div", c.subtitle, "subtitle"));
+    const label = t("在 Keevo 中打开 {}", String(c.title));
+    if (i === 0) {
+      const row = el("div", undefined, "item selected");
+      const main = el("div", undefined, "item-main");
+      const open = button(t("打开"), () => void openInKeevo(c.item_id), "fill");
+      open.setAttribute("aria-label", label);
+      const key = el("span", "↩", "return");
+      key.setAttribute("aria-hidden", "true");
+      open.append(key);
+      main.append(siteIcon(c.title, ""), text, open);
+      row.append(main);
+      rows.append(row);
+      return;
+    }
+    const row = el("div", undefined, "item-main other");
+    const open = button("", () => void openInKeevo(c.item_id), "chip open");
+    open.append(document.createTextNode(t("打开")), glyph("external", 11, 2.2));
+    open.setAttribute("aria-label", label);
+    row.append(siteIcon(c.title, ""), text, open);
+    rows.append(row);
+  });
+  box.append(rows, el("p", t("其他网站的条目不能在这里填充，可以在 Keevo 中打开后查看或复制。"), "note"));
+  return box;
 }
 
 /** 重新渲染当前的列表。弹窗可能在异步操作期间整体重新渲染过，不能沿用之前取到的元素。 */
@@ -632,6 +681,10 @@ function links(): HTMLElement {
     if (!onWebsite()) {
       create.disabled = true;
       create.title = t("当前页面不是网站");
+    } else if (view.lookalike) {
+      // 网址像一个保存过的网站：不在这里把它存成新条目
+      create.disabled = true;
+      create.title = t("这个网址像 {}，请先核对地址栏", String(view.lookalike.saved));
     }
     bar.append(create);
   }
@@ -1160,10 +1213,16 @@ function apply(state: ViewState): void {
 async function loadCandidates(): Promise<void> {
   const r = await ask({ type: "candidates" });
   view.candidates = r.candidates ?? [];
+  view.lookalike = r.lookalike ?? null;
   view.origin = r.origin ?? "";
   if (r.error) setNote("warning", ERRORS[r.error] ?? r.error);
   view.selected = Math.min(view.selected, Math.max(0, view.candidates.length - 1));
   view.state = r.state;
+  // 当前网站没有登录：看看有没有可以显示的"最近使用"（没有允许过搜索时为空，不为它询问）
+  view.recent = [];
+  if (view.candidates.length === 0 && !view.lookalike && view.version >= 4 && !r.error) {
+    view.recent = (await ask({ type: "recent" })).recent ?? [];
+  }
   render();
   // 重新打开弹窗时恢复刚在 Keevo 中允许的搜索
   if (view.page === "list" && view.query.trim() && view.version >= 3 && view.search.status === "idle") void searchAll(false);
@@ -1176,6 +1235,14 @@ async function update(): Promise<void> {
   if (r.name) view.name = r.name;
   if (r.version !== undefined) view.version = r.version;
   if (r.resume) view.query = r.resume.query;
+  // 页内菜单请弹窗打开：聚焦搜索框（列表页本来就聚焦），或直接进入生成密码页
+  if (r.intent === "search") view.page = "list";
+  else if (r.intent === "generate" && view.page !== "generator") {
+    view.page = "generator";
+    view.note = null;
+    lastKey = "";
+    if (!view.generated) void regenerate();
+  }
   const extra = r.inline !== view.inline || r.blocked !== view.blocked;
   view.inline = r.inline === true;
   view.blocked = r.blocked === true;

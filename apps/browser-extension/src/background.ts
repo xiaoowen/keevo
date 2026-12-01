@@ -26,6 +26,7 @@ import type {
   OffscreenRequest,
   PopupRequest,
   PopupResponse,
+  Lookalike,
   Recipe,
   Rect,
   SasWord,
@@ -60,6 +61,8 @@ let client: KeevoClient | null = null;
 let protocolVersion: number | undefined;
 /** 弹窗关闭后，在 Keevo 中完成解锁或搜索允许时重新打开弹窗的时限。 */
 const REOPEN_WINDOW_MS = 2 * 60_000;
+/** 页内菜单请弹窗打开之后，这个请求的有效时间。 */
+const POPUP_INTENT_MS = 30_000;
 const pending = new Map<number, (m: ServerMessage | null) => void>();
 const ready = init({ module_or_path: chrome.runtime.getURL("wasm/keevo_wasm_bg.wasm") });
 
@@ -353,15 +356,37 @@ async function displayName(raw: string): Promise<string> {
   return KeevoClient.displayName(raw);
 }
 
-/** 把生成的密码交给当前标签页顶层帧的内容脚本，填入新密码框；最小权限模式下先注入。 */
-async function deliverGenerated(tabId: number, origin: string, password: string): Promise<string> {
-  const payload = { type: "fill_new_password", origin, password };
+/**
+ * 把生成的密码交给内容脚本，填入新密码框。弹窗发起时是当前标签页的顶层帧（最小权限模式下先注入）；页内菜单发起时
+ * （`anchored`）是输入框所在的帧，只填输入框所在的表单。
+ */
+async function deliverGenerated(tabId: number, origin: string, password: string, frameId = 0, anchored = false): Promise<string> {
+  const payload = { type: "fill_new_password", origin, password, anchored };
   try {
-    return (await chrome.tabs.sendMessage(tabId, payload, { frameId: 0 })) as string;
+    return (await chrome.tabs.sendMessage(tabId, payload, { frameId })) as string;
   } catch {
+    if (frameId !== 0) return "failed";
     await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ["content.js"] });
     return (await chrome.tabs.sendMessage(tabId, payload, { frameId: 0 })) as string;
   }
+}
+
+/** 在扩展内的 WASM 中生成密码。 */
+async function generated(recipe: Recipe): Promise<{ value: string; entropy: number } | undefined> {
+  await ready;
+  try {
+    const g = JSON.parse(generatePassword(JSON.stringify(recipe))) as { value: string; entropy_bits: number };
+    return { value: g.value, entropy: g.entropy_bits };
+  } catch {
+    return undefined;
+  }
+}
+
+/** v4：`url` 没有匹配的登录、却像一个保存过的网站时，Keevo 给出那个网站（spec/ipc.md §5.7）。 */
+async function lookalikeOf(url: string): Promise<Lookalike | undefined> {
+  if (!client || client.version() < 4 || state.status !== "connected" || state.locked) return undefined;
+  const m = await request({ method: "candidates", params: { url } });
+  return m && "result" in m && "items" in m.result ? m.result.lookalike : undefined;
 }
 
 function errorOf(m: ServerMessage | null): string {
@@ -379,8 +404,13 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       const { searchResume } = (await chrome.storage.session.get("searchResume")) as { searchResume?: { query: string; at: number } };
       const resume = searchResume && Date.now() - searchResume.at < REOPEN_WINDOW_MS ? { query: searchResume.query } : undefined;
       if (searchResume) await chrome.storage.session.remove("searchResume");
+      // 页内菜单请弹窗打开（搜索全部条目、生成密码的更多选项）：只在刚刚请求时有效，取走即作废
+      const { popupIntent } = (await chrome.storage.session.get("popupIntent")) as { popupIntent?: { intent: "search" | "generate"; at: number } };
+      if (popupIntent) await chrome.storage.session.remove("popupIntent");
+      const intent = popupIntent && Date.now() - popupIntent.at < POPUP_INTENT_MS ? popupIntent.intent : undefined;
       return {
         state,
+        ...(intent ? { intent } : {}),
         name: await displayName((await stored()).name ?? DEFAULT_NAME),
         inline: await chrome.permissions.contains({ origins: SITE_ORIGINS }),
         blocked,
@@ -407,6 +437,12 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       if (errorOf(m) === "locked") state = { status: "connected", locked: true };
       return { state, error: errorOf(m) };
     }
+    case "recent": {
+      if (!client || client.version() < 4) return { state, recent: [] };
+      // 没有允许过搜索时 Keevo 返回 not_authorized：不显示这一组，也不为它询问
+      const m = await request({ method: "recent" });
+      return { state, recent: m && "result" in m && "items" in m.result ? m.result.items : [] };
+    }
     case "open": {
       if (!client || client.version() < 3) return { state, error: "unsupported" };
       const m = await request({ method: "open", params: req.itemId ? { item_id: req.itemId } : {} });
@@ -422,13 +458,8 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       return m && "result" in m ? { state } : { state, error: errorOf(m) };
     }
     case "generate": {
-      await ready;
-      try {
-        const g = JSON.parse(generatePassword(JSON.stringify(req.recipe satisfies Recipe))) as { value: string; entropy_bits: number };
-        return { state, generated: { value: g.value, entropy: g.entropy_bits } };
-      } catch {
-        return { state, error: "failed" };
-      }
+      const g = await generated(req.recipe);
+      return g ? { state, generated: g } : { state, error: "failed" };
     }
     case "fill_generated": {
       const tab = await activeTab();
@@ -439,6 +470,8 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       const tab = await activeTab();
       if (!tab || !/^https?:/.test(tab.url)) return { state, error: "no_tab" };
       if (!client || client.version() < 2) return { state, error: "unsupported" };
+      // 网址像一个保存过的网站时不在这里新建登录（弹窗里按钮已不可用，这里再核对一次）
+      if ((await lookalikeOf(tab.url)) !== undefined) return { state, error: "lookalike" };
       const m = await request({
         method: "save",
         params: { url: tab.url, username: req.username.slice(0, 1024), password: req.password.slice(0, 4096) },
@@ -462,11 +495,18 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       const target = await loginFrame(tab);
       const m = await request({ method: "candidates", params: { url: target.url } });
       const candidates: Candidate[] = m && "result" in m && "items" in m.result ? m.result.items : [];
+      const lookalike = m && "result" in m && "items" in m.result ? m.result.lookalike : undefined;
       const error = m && "error" in m ? m.error.code : undefined;
       if (error === "locked") state = { status: "connected", locked: true };
       // 查询过于频繁时 Keevo 拒绝回答（spec/ipc.md §5.2）：如实告诉用户，不显示成"没有匹配"
       const limited = error === "not_authorized" ? "queries_limited" : undefined;
-      return { state, candidates, origin: new URL(target.url).origin, ...(limited ? { error: limited } : {}) };
+      return {
+        state,
+        candidates,
+        origin: new URL(target.url).origin,
+        ...(lookalike ? { lookalike } : {}),
+        ...(limited ? { error: limited } : {}),
+      };
     }
     case "fill": {
       const tab = await activeTab();
@@ -547,7 +587,7 @@ interface InlineSession {
   topOrigin: string | null;
   /** 输入框在跨站的 iframe 中（来源不同，也不同站）：显示嵌入提示，第一次点击只要求确认。 */
   crossSite: boolean;
-  kind: "login" | "otp";
+  kind: "login" | "otp" | "generate";
 }
 
 // Service Worker 可能在菜单打开期间被回收：会话存在 storage.session（只在内存中，不落盘）
@@ -615,6 +655,8 @@ async function onSubmitted(tabId: number, url: string, username: string, passwor
   if (state.status !== "connected" || state.locked || !client || client.version() < 2) return;
   const m = await request({ method: "candidates", params: { url } });
   const candidates: Candidate[] = m && "result" in m && "items" in m.result ? m.result.items : [];
+  // 网址像一个保存过的网站：不提示保存，免得把仿冒网站存成一个新条目（docs/security.md §12）
+  if (m && "result" in m && "items" in m.result && m.result.lookalike) return;
   const same = candidates.find((c) => username !== "" && c.subtitle.toLocaleLowerCase() === username.toLocaleLowerCase());
   const target = same ?? (username === "" && candidates.length === 1 ? candidates[0] : undefined);
   let offer: Offer;
@@ -710,7 +752,7 @@ async function handleContent(req: ContentRequest, sender: chrome.runtime.Message
         topOrigin,
         // 同站（都是 HTTPS、可注册域名相同，如 account.aliyun.com 中的 passport.aliyun.com）不算跨站
         crossSite: topOrigin !== origin && !(topOrigin !== null && sameSite(origin, topOrigin)),
-        kind: req.kind === "otp" ? "otp" : "login",
+        kind: req.kind === "otp" ? "otp" : req.kind === "generate" ? "generate" : "login",
         ...(remote ? { nonce: crypto.randomUUID(), rect } : {}),
       };
       await chrome.storage.session.set({ [`inline:${tabId}`]: session });
@@ -767,6 +809,8 @@ async function menuInit(session: InlineSession | undefined): Promise<MenuInit> {
   // 缺少 crossSite 的会话（理论上只有旧版本存下的）按跨站处理
   const crossSite = session.crossSite !== false;
   const base = { origin: session.origin, topOrigin: session.topOrigin, crossSite, kind: session.kind, candidates: [] };
+  // 生成密码不需要 Keevo：未配对、已锁定时照样可用
+  if (session.kind === "generate") return base;
   await ensureConnected();
   await settled();
   if (state.status === "unpaired") return { ...base, message: "unpaired" };
@@ -778,7 +822,10 @@ async function menuInit(session: InlineSession | undefined): Promise<MenuInit> {
   if (m && "error" in m && m.error.code === "locked") return { ...base, message: "locked" };
   if (m && "error" in m && m.error.code === "not_authorized") return { ...base, message: "limited" };
   const candidates: Candidate[] = m && "result" in m && "items" in m.result ? m.result.items : [];
-  return { ...base, candidates };
+  const lookalike = m && "result" in m && "items" in m.result ? m.result.lookalike : undefined;
+  // 网址像保存过的网站时不提供搜索：这种页面上尽量少做事
+  const canSearch = session.kind === "login" && lookalike === undefined && (client?.version() ?? 1) >= 3;
+  return { ...base, candidates, ...(lookalike ? { lookalike } : {}), ...(canSearch ? { canSearch } : {}) };
 }
 
 async function handleMenu(req: MenuRequest, sender: chrome.runtime.MessageSender): Promise<MenuResponse> {
@@ -794,6 +841,7 @@ async function handleMenu(req: MenuRequest, sender: chrome.runtime.MessageSender
       if (session.crossSite !== false && !req.confirmed) return { error: "failed" };
       const { secret, error } = await fetchSecret(req.itemId, session.url);
       if (!secret) return { error: error ?? "failed" };
+      if (session.kind === "generate") return { error: "failed" };
       if (session.kind === "otp" && !secret.totp) return { error: "no_totp" };
       const fill = await deliver(session.tabId, session.frameId, {
         origin: session.origin,
@@ -803,6 +851,29 @@ async function handleMenu(req: MenuRequest, sender: chrome.runtime.MessageSender
       });
       // 输入框所在的帧填入后自己关闭菜单
       if (fill === "filled") await endInline(session, { except: session.frameId });
+      return { fill };
+    }
+    case "menu_popup": {
+      const intent = req.intent === "generate" ? "generate" : "search";
+      await chrome.storage.session.set({ popupIntent: { intent, at: Date.now() } });
+      if (session) await endInline(session);
+      try {
+        await chrome.action.openPopup();
+      } catch {
+        // 浏览器窗口不在前台，或弹窗已经打开：用户点工具栏中的图标时，这个请求在时限内仍然有效
+      }
+      return {};
+    }
+    case "menu_generate": {
+      const g = await generated(req.recipe);
+      return g ? { generated: g } : { error: "failed" };
+    }
+    case "menu_fill_generated": {
+      if (!session || session.kind !== "generate" || typeof req.password !== "string" || req.password === "") return { error: "failed" };
+      // 跨站 iframe 中不填：生成的密码不该交给嵌入的第三方页面
+      if (session.crossSite !== false) return { error: "failed" };
+      const fill = await deliverGenerated(session.tabId, session.origin, req.password.slice(0, 4096), session.frameId, true);
+      if (fill === "filled") await endInline(session);
       return { fill };
     }
     case "menu_close":
@@ -881,13 +952,23 @@ const POPUP_TYPES = new Set([
   "secret",
   "copied",
   "search",
+  "recent",
   "open",
   "unlock",
   "generate",
   "fill_generated",
   "save_login",
 ]);
-const MENU_TYPES = new Set(["menu_init", "menu_fill", "menu_close", "menu_size", "menu_blocked"]);
+const MENU_TYPES = new Set([
+  "menu_init",
+  "menu_fill",
+  "menu_popup",
+  "menu_generate",
+  "menu_fill_generated",
+  "menu_close",
+  "menu_size",
+  "menu_blocked",
+]);
 const CONTENT_TYPES = new Set(["inline_open", "inline_locate", "inline_focus", "inline_close", "submitted", "username_step", "offer_query"]);
 const BAR_TYPES = new Set(["bar_init", "bar_save", "bar_dismiss", "bar_never", "bar_close"]);
 

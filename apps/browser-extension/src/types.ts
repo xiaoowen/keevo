@@ -6,6 +6,18 @@ export interface Candidate {
   item_id: string;
   title: string;
   subtitle: string;
+  /** v4：当前网站有几个登录时，最近使用过的那一个（排在最前）带 true（spec/ipc.md §5.7）。 */
+  last_used?: boolean;
+}
+
+/** v4：当前网站没有匹配的登录，但网址像一个保存过的网站（spec/ipc.md §5.7）。 */
+export interface Lookalike {
+  /** 保存过的那个网站的可注册域名。 */
+  saved: string;
+  /** 当前网站的可注册域名。 */
+  site: string;
+  /** embedded：保存的域名出现在当前主机的子域名里；similar：形近或只差一处。 */
+  kind: "embedded" | "similar";
 }
 
 /** 填充凭据（`fill` 的结果）。 */
@@ -16,7 +28,11 @@ export interface Secret {
 }
 
 /** `status` 的结果；v3 中也是 `open` 与 `unlock` 的结果，多一个 `touch_id`（spec/ipc.md §5.6）。 */
-export type CallResult = { locked: boolean; touch_id?: boolean } | { items: Candidate[] } | Secret | { item_id: string };
+export type CallResult =
+  | { locked: boolean; touch_id?: boolean }
+  | { items: Candidate[]; lookalike?: Lookalike }
+  | Secret
+  | { item_id: string };
 
 export type ServerMessage =
   | { id: number; result: CallResult }
@@ -53,6 +69,8 @@ export type PopupRequest =
   | { type: "open"; itemId?: string }
   /** v3：请 Keevo 解锁（可以用 Touch ID 时直接请求验证）。 */
   | { type: "unlock" }
+  /** v4：最近使用的登录（只在这次解锁后已经允许过搜索时有结果，从不为它询问）。 */
+  | { type: "recent" }
   /** 生成密码（在扩展内的 WASM 中进行）。 */
   | { type: "generate"; recipe: Recipe }
   /** 把生成的密码填入当前网页的新密码框。 */
@@ -88,6 +106,12 @@ export interface PopupResponse {
   saved?: string;
   /** 弹窗关闭期间在 Keevo 中完成的搜索允许：重新打开时恢复这个搜索词。 */
   resume?: { query: string };
+  /** 页内菜单请弹窗打开时要做的事：聚焦搜索框，或打开生成密码页。 */
+  intent?: "search" | "generate";
+  /** v4：当前网站没有匹配的登录，但网址像一个保存过的网站。 */
+  lookalike?: Lookalike;
+  /** v4：`recent` 的结果。 */
+  recent?: Candidate[];
 }
 
 /** 页内菜单的初始内容。 */
@@ -98,16 +122,27 @@ export interface MenuInit {
   topOrigin: string | null;
   /** 输入框在跨站的 iframe 中（来源不同，也不同站）：显示嵌入提示，第一次点击只要求确认。 */
   crossSite: boolean;
-  kind: "login" | "otp";
+  /** generate：新密码框旁的菜单，给出一个生成好的密码。 */
+  kind: "login" | "otp" | "generate";
   candidates: Candidate[];
   /** 不能列出条目时的原因。 */
   message?: "unpaired" | "locked" | "connecting" | "error" | "no_session" | "limited";
+  /** v4：没有匹配的登录，但网址像一个保存过的网站。 */
+  lookalike?: Lookalike;
+  /** 可以搜索全部条目（协议 v3 起）：显示"搜索全部条目…"，点击后在弹窗中搜索。 */
+  canSearch?: boolean;
 }
 
 /** 页内菜单（menu.html）发给 Service Worker 的消息。 */
 export type MenuRequest =
   | { type: "menu_init" }
   | { type: "menu_fill"; itemId: string; confirmed: boolean }
+  /** 关闭菜单，打开弹窗并聚焦搜索框（search），或打开弹窗的生成密码页（generate）。 */
+  | { type: "menu_popup"; intent: "search" | "generate" }
+  /** 生成一个密码（在扩展内的 WASM 中进行）。 */
+  | { type: "menu_generate"; recipe: Recipe }
+  /** 把生成的密码填入输入框所在表单的新密码框。 */
+  | { type: "menu_fill_generated"; password: string }
   | { type: "menu_close" }
   | { type: "menu_size"; height: number }
   | { type: "menu_blocked" };
@@ -116,6 +151,8 @@ export interface MenuResponse {
   init?: MenuInit;
   fill?: string;
   error?: string;
+  /** `menu_generate` 的结果。 */
+  generated?: { value: string; entropy: number };
 }
 
 /** 保存栏的内容（不含密码）。 */
@@ -153,7 +190,7 @@ export interface Rect {
 /** 内容脚本发给 Service Worker 的消息。 */
 export type ContentRequest =
   /** 打开页内菜单。`frame`：输入框在直接嵌在顶层页面中的 iframe 里，请顶层帧代为显示菜单，`rect` 是输入框在 iframe 中的位置。 */
-  | { type: "inline_open"; kind: "login" | "otp"; frame?: boolean; rect?: Rect }
+  | { type: "inline_open"; kind: "login" | "otp" | "generate"; frame?: boolean; rect?: Rect }
   | { type: "inline_close" }
   /** 顶层帧收到子帧的定位消息后，凭其中的随机数接手显示菜单。 */
   | { type: "inline_locate"; nonce: string }

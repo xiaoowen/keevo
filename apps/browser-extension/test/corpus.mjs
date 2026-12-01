@@ -3,7 +3,7 @@
 // 自动填充回归语料库：在真实的无头 Chrome 中逐页检查内容脚本的字段识别与填充（test/corpus/*.html）。
 //
 // - 每个页面在 <script type="application/json" id="keevo-expect"> 中写明预期：
-//   icons：聚焦各字段后应出现的图标类别（login、otp；null 为不出现）；focusWait：聚焦后等多久再检查（毫秒，默认 250）；
+//   icons：聚焦各字段后应出现的图标类别（login、otp、generate；null 为不出现）；focusWait：聚焦后等多久再检查（毫秒，默认 250）；
 //   fills：从某个字段的菜单（anchor）或从弹窗（anchor 为 null）填充后，各字段的值。
 // - 图标在封闭的 shadow root 中，页面读不到；这里经 DevTools 协议（DOM.getDocument pierce）读出它的无障碍标签。
 // - 填充由扩展的 Service Worker 直接发给内容脚本，与菜单、弹窗走同一条路径，但不需要 Keevo 与配对。
@@ -40,7 +40,7 @@ const record = argv.includes("--record");
 const filters = argv.filter((a) => !a.startsWith("--"));
 const SITE_PASS_RATE = 0.95;
 const VALUES = { $U: "corpus-user", $P: "corpus-pass", $T: "123456" };
-const LABELS = { "用 Keevo 填充": "login", "用 Keevo 填入一次性密码": "otp" };
+const LABELS = { "用 Keevo 填充": "login", "用 Keevo 填入一次性密码": "otp", "用 Keevo 生成密码": "generate" };
 
 const dir = mkdtempSync(join(tmpdir(), "kvcorpus"));
 // 删除临时目录失败不影响测试结果：Chrome 被结束后，它的辅助进程可能还在写配置目录
@@ -205,6 +205,13 @@ try {
         if (step.anchor) await focus(step.anchor, expect.focusWait);
         const outcome = await sw.eval(`(async () => {
           const [tab] = await chrome.tabs.query({ url: ${JSON.stringify(url)} });
+          if (${JSON.stringify(step.kind ?? "login")} === "generate") {
+            // 页内菜单"生成密码 → 填入"：只填锚点所在表单的新密码框
+            return chrome.tabs.sendMessage(tab.id, {
+              type: "fill_new_password", origin: ${JSON.stringify(new URL(url).origin)},
+              password: ${JSON.stringify(VALUES.$P)}, anchored: ${step.anchor ? "true" : "false"},
+            }, { frameId: 0 });
+          }
           return chrome.tabs.sendMessage(tab.id, {
             type: "fill", origin: ${JSON.stringify(new URL(url).origin)},
             username: ${JSON.stringify(VALUES.$U)}, password: ${JSON.stringify(VALUES.$P)}, totp: ${JSON.stringify(VALUES.$T)},

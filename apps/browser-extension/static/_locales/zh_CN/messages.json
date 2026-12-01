@@ -13,5 +13,8 @@
   },
   "fillOtpWithKeevo": {
     "message": "用 Keevo 填入一次性密码"
+  },
+  "generateWithKeevo": {
+    "message": "用 Keevo 生成密码"
   }
 }
