@@ -20,7 +20,7 @@ use keevo_ipc::frame::{read_socket_frame, write_socket_frame};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::developer::{Developer, UnlockReason};
-use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, origin_of};
+use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, peer_origin};
 use crate::server::PeerPolicy;
 
 /// 握手必须在这段时间内完成。
@@ -119,10 +119,7 @@ impl CliService {
         {
             return;
         }
-        let Ok(pid) = keevo_macos::process::socket_peer_pid(&stream) else {
-            return;
-        };
-        let Some(origin) = origin_of(&SystemProcesses, pid, NoTtyAnchor::Parent) else {
+        let Some(origin) = peer_origin(&stream, NoTtyAnchor::Parent) else {
             return;
         };
         if !self.hello(&mut stream) {
@@ -145,6 +142,10 @@ impl CliService {
                 }
             };
             let id = request.id();
+            // 长连接：每个请求之前核对来源仍是同一个进程（第六轮评审 L14）
+            if !origin.still_running(&SystemProcesses) {
+                break;
+            }
             let reply = self.dispatch(&request, &origin);
             let bytes = match reply {
                 Ok(bytes) => bytes,

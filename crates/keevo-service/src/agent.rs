@@ -16,7 +16,7 @@ use keevo_ssh::agent::{
 use keevo_ssh::{KeyError, PrivateKey};
 
 use crate::developer::{Developer, SshRequest, UnlockReason};
-use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, origin_of};
+use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, peer_origin};
 
 /// 一把在 Agent 中可用的密钥。
 struct AgentKey {
@@ -186,9 +186,7 @@ impl SshAgent {
 
     /// 处理一个连接。
     pub fn handle(&self, mut stream: UnixStream) {
-        let origin = keevo_macos::process::socket_peer_pid(&stream)
-            .ok()
-            .and_then(|pid| origin_of(&SystemProcesses, pid, NoTtyAnchor::App));
+        let origin = peer_origin(&stream, NoTtyAnchor::App);
         let mut binds: Vec<SessionBind> = Vec::new();
         let mut forwarded = false;
         loop {
@@ -206,11 +204,12 @@ impl SshAgent {
                     data,
                     flags,
                 }) => match &origin {
-                    Some(origin) => {
+                    // 签名之前核对来源仍是连接建立时的那个进程（第六轮评审 L14）
+                    Some(origin) if origin.still_running(&SystemProcesses) => {
                         self.sign(origin, key_blob, data, flags, binds.last(), forwarded)
                     }
-                    // 来源进程无法识别（已退出）：拒绝
-                    None => simple(msg::FAILURE),
+                    // 来源进程无法识别（已退出、已不是同一个进程）：拒绝
+                    _ => simple(msg::FAILURE),
                 },
                 Ok(Request::SessionBind(bind)) => match bind.check() {
                     BindCheck::Invalid => simple(msg::FAILURE),

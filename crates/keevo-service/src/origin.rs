@@ -53,6 +53,9 @@ pub enum NoTtyAnchor {
 pub struct Origin {
     /// 发起请求的进程。
     pub pid: u32,
+    /// 它的启动时间（Unix 微秒）：与 `pid` 一起标识进程实例。长连接在每个请求之前用它核对来源仍是同一个进程
+    /// （[`Origin::still_running`]）。
+    pub start_us: u64,
     /// 命令行（最多 200 个字符）。
     pub command: String,
     /// 所在的应用（祖先中最近的一个应用包），如 `iTerm`、`Terminal`、`Visual Studio Code`。
@@ -171,14 +174,56 @@ pub fn origin_of(table: &dyn ProcessTable, pid: u32, anchor: NoTtyAnchor) -> Opt
         .filter(|p| !is_shell(&p.name))
         .and_then(|p| table.args(p.pid))
         .map(|a| join_command(&a, 120));
+    // 一致性（第六轮评审 L14）：读取进程表的几步之间进程可能退出、pid 可能被复用，得到的是混合的快照。
+    // - 父进程不能晚于子进程启动：不可能的祖先链说明某一步读到的是另一个进程；
+    // - 采样完成后重读整条链，任何一个进程的父进程、启动时间或终端变了，都不采信。
+    // 任何不一致都拒绝这次请求（客户端可以重试），而不是按可能错误的会话归组。
+    if chain
+        .windows(2)
+        .any(|w| matches!(w, [child, parent] if parent.start_us > child.start_us))
+    {
+        return None;
+    }
+    let same = |p: &ProcessInfo| {
+        table
+            .info(p.pid)
+            .is_some_and(|now| (now.ppid, now.start_us, now.tty) == (p.ppid, p.start_us, p.tty))
+    };
+    if !chain.iter().all(same) {
+        return None;
+    }
     Some(Origin {
         pid,
+        start_us: me.start_us,
         command,
         app: app_index.map(|(_, n)| n),
         parent_name,
         parent_command,
         session,
     })
+}
+
+impl Origin {
+    /// 来源进程是否仍在运行，并且是同一个实例（pid 与启动时间都相同）。
+    #[must_use]
+    pub fn still_running(&self, table: &dyn ProcessTable) -> bool {
+        table
+            .info(self.pid)
+            .is_some_and(|now| now.start_us == self.start_us)
+    }
+}
+
+/// Unix socket 对端的来源（CLI 与 SSH Agent 的连接）。对端进程必须在连接建立之前就已启动：读取进程表时
+/// pid 已被另一个进程复用的情况拒绝（第六轮评审 L14）。
+#[must_use]
+pub fn peer_origin(stream: &std::os::unix::net::UnixStream, anchor: NoTtyAnchor) -> Option<Origin> {
+    let connected_us = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_micros()).ok())?;
+    let pid = keevo_macos::process::socket_peer_pid(stream).ok()?;
+    let origin = origin_of(&SystemProcesses, pid, anchor)?;
+    (origin.start_us <= connected_us).then_some(origin)
 }
 
 #[cfg(test)]
@@ -370,3 +415,7 @@ mod tests {
         assert!(!me.command.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "review6_origin.rs"]
+mod review6_origin;

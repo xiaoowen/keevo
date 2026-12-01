@@ -387,7 +387,8 @@ fn pump<R: Read + Send + 'static, W: Write>(mut from: R, mut to: W, mut masker: 
     }
 }
 
-/// 模板中的引用：`{{ keevo://… }}`。返回 (起点, 终点, 引用) 列表。
+/// 模板中的引用：`{{ keevo://… }}`。返回 (起点, 终点, 引用) 列表。引用两边的空白去掉；引用本身可以含
+/// 原样的空格（`spec/secret-refs.md` §1），不能跨行。
 #[must_use]
 pub(crate) fn template_refs(text: &str) -> Vec<(usize, usize, String)> {
     let mut out = Vec::new();
@@ -403,7 +404,7 @@ pub(crate) fn template_refs(text: &str) -> Vec<(usize, usize, String)> {
             .get(inner_start..inner_start.saturating_add(close))
             .unwrap_or("")
             .trim();
-        if inner.starts_with(SCHEME) && !inner.contains(char::is_whitespace) {
+        if inner.starts_with(SCHEME) && !inner.contains(['\n', '\r']) {
             out.push((start, end, inner.to_owned()));
             from = end;
         } else {
@@ -436,14 +437,27 @@ pub(crate) fn render(client: &mut Client, text: &str) -> Result<Zeroizing<String
     Ok(out)
 }
 
-/// 以 0600 写入输出文件；已存在时需要 `force`。
+/// 以 0600 写入输出文件；已存在时需要 `force`（`spec/cli.md` §7）。
+///
+/// - 只覆盖普通文件：符号链接、目录、FIFO、设备一律拒绝；打开时不跟随符号链接，也不在 FIFO 上阻塞。
+/// - 权限在打开的文件上设置（`fchmod`），设置失败即中止；秘密在权限收紧之后才写入。
 ///
 /// # Errors
-/// 文件已存在且没有 `force`，或写入失败。
+/// 文件已存在且没有 `force`、不是普通文件、权限设置失败或写入失败。
 pub(crate) fn write_private(path: &Path, content: &str, force: bool) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let not_regular = || CliError::Usage(format!("{} 不是普通文件，不能覆盖", path.display()));
+    let failed = |e: std::io::Error| CliError::Other(format!("无法写入 {}：{e}", path.display()));
+    if force
+        && let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return Err(not_regular());
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW.union(rustix::fs::OFlags::NONBLOCK);
+    let flags = i32::try_from(flags.bits()).map_err(|_| CliError::Other("打开标志".into()))?;
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).mode(0o600);
+    opts.write(true).mode(0o600).custom_flags(flags);
     if force {
         opts.create(true).truncate(true);
     } else {
@@ -452,14 +466,19 @@ pub(crate) fn write_private(path: &Path, content: &str, force: bool) -> Result<(
     let mut f = opts.open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             CliError::Usage(format!("{} 已存在：加 --force 覆盖", path.display()))
+        } else if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+            not_regular()
         } else {
-            CliError::Other(format!("无法写入 {}：{e}", path.display()))
+            failed(e)
         }
     })?;
-    // 覆盖已有文件时也收紧权限
-    let _ = std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600));
-    f.write_all(content.as_bytes())
-        .map_err(|e| CliError::Other(format!("无法写入 {}：{e}", path.display())))
+    if !f.metadata().map_err(failed)?.is_file() {
+        return Err(not_regular());
+    }
+    // 覆盖已有文件时也收紧权限：设在已经打开的文件上
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))
+        .map_err(failed)?;
+    f.write_all(content.as_bytes()).map_err(failed)
 }
 
 #[cfg(test)]
@@ -490,11 +509,13 @@ mod tests {
 
     #[test]
     fn template_references() {
-        let t = "url: {{ keevo://dev/db/connection_string }}\nkey: {{keevo://dev/api/Secret}}\nother: {{ not a ref }} {{";
+        let t = "url: {{ keevo://dev/db/connection_string }}\nkey: {{keevo://dev/api/Secret}}\nother: {{ not a ref }} {{ keevo://dev/OpenAI API/Secret }} {{ keevo://a\n/b/c }} {{";
         let found = template_refs(t);
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 3);
         assert_eq!(found[0].2, "keevo://dev/db/connection_string");
         assert_eq!(&t[found[1].0..found[1].1], "{{keevo://dev/api/Secret}}");
+        // 引用中可以有原样的空格（secret-refs §1），不能跨行（第六轮评审 CL4）
+        assert_eq!(found[2].2, "keevo://dev/OpenAI API/Secret");
     }
 
     /// 伪终端（§7）：子进程的标准输出是终端，输出照常遮蔽；窗口大小取自 keevo 所在的终端。
@@ -537,13 +558,35 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         write_private(&p, "a", false).unwrap();
         assert!(write_private(&p, "b", false).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        // 覆盖时收紧已有文件的权限
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         write_private(&p, "c", true).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "c");
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        // 不跟随符号链接，不覆盖目录与 FIFO（第六轮评审 CL4）
+        let target = dir.join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let link = dir.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(write_private(&link, "x", true).is_err());
+        assert!(write_private(&link, "x", false).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(write_private(&dir, "x", true).is_err());
+        let fifo = dir.join("fifo");
+        let _ = std::fs::remove_file(&fifo);
+        assert!(
+            Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(write_private(&fifo, "x", true).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

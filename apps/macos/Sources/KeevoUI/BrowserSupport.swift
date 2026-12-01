@@ -400,7 +400,7 @@ struct SearchAuthorizationSheet: View {
                             Text(r.query).font(KV.Typography.mono).textSelection(.enabled)
                         } actions: {}
                         CardRowDivider()
-                        CardRow(label: tr("返回")) { Text(tr("匹配条目的标题与用户名，不含密码")).font(KV.Typography.body) } actions: {}
+                        CardRow(label: tr("返回")) { Text(tr("匹配条目的标题与用户名，以及最近使用的 5 个登录（按使用先后）；不含密码")).font(KV.Typography.body) } actions: {}
                         CardRowDivider()
                         CardRow(label: tr("有效期")) { Text(tr("到 Keevo 下次锁定")).font(KV.Typography.body) } actions: {}
                     }

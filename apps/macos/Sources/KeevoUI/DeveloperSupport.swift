@@ -383,15 +383,15 @@ struct CliAuthorizationSheet: View {
             SheetScaffold(
                 title: tr("允许命令行工具访问 Keevo？"),
                 subtitle: request.origin.inTerminal
-                    ? tr("「{}」中的一个终端会话请求读取保险库。", "\(request.origin.app ?? tr("终端"))")
-                    : tr("「{}」请求读取保险库。", "\(request.origin.app ?? request.origin.parentName)"),
+                    ? tr("「{}」中的一个终端会话请求访问保险库。", "\(request.origin.app ?? tr("终端"))")
+                    : tr("「{}」请求访问保险库。", "\(request.origin.app ?? request.origin.parentName)"),
                 systemImage: "terminal",
                 width: 520,
                 note: tr("{} 秒后自动拒绝", "\(left)")
             ) {
                 VStack(alignment: .leading, spacing: KV.Space.s3) {
                     KVCard { originRows(request.origin) }
-                    Text(tr("允许后，这个终端会话闲置 10 分钟内不再询问（最长 12 小时），锁定 Keevo 时失效，也可以在「设置 → 开发者」中撤销。如果你没有运行 keevo，请选择「拒绝」。"))
+                    Text(tr("允许后，这个终端会话中运行的所有程序（包括 keevo run 启动的命令及其脚本）都可以读取和修改全部条目，闲置 10 分钟内不再询问（最长 12 小时）。锁定 Keevo 时失效，也可以在「设置 → 开发者」中撤销。如果你没有运行 keevo，请选择「拒绝」。"))
                         .font(KV.Typography.footnote)
                         .foregroundStyle(KV.Colors.fgSecondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -517,7 +517,7 @@ enum AgentPolicyChoice: String, CaseIterable, Identifiable {
         case .off: tr("不在 Agent 中提供")
         case .ask: tr("每次使用都确认")
         case .session: tr("每个会话确认一次")
-        case .unlocked: tr("解锁期间自动使用")
+        case .unlocked: tr("解锁期间任何程序都可以使用")
         }
     }
 

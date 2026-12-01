@@ -226,30 +226,37 @@ impl Developer {
         Some(idle_left.min(max_left))
     }
 
+    /// 这个会话是否刚被拒绝过（[`DENIAL_COOLDOWN`] 之内）。
+    fn denied_recently(&self, session: &SessionKey, now: Instant) -> bool {
+        lock(&self.grants)
+            .denied
+            .get(session)
+            .is_some_and(|t| now.saturating_duration_since(*t) < DENIAL_COOLDOWN)
+    }
+
     /// 按终端会话授权 CLI（`spec/cli.md` §5）：有效的授权直接通过，否则请用户确认。
+    ///
+    /// 同一时间只显示一个确认；排队的请求排到时重新检查授权与拒绝记录（第六轮评审 L13），确认的期限从请求到达时
+    /// 算起，排队的时间也计入。
     pub(crate) fn authorize_cli(&self, origin: &Origin) -> bool {
         let arrival = Instant::now();
+        let deadline = arrival.checked_add(PROMPT_TIMEOUT).unwrap_or(arrival);
         if self.touch_cli(&origin.session) {
             return true;
         }
-        if lock(&self.grants)
-            .denied
-            .get(&origin.session)
-            .is_some_and(|t| arrival.saturating_duration_since(*t) < DENIAL_COOLDOWN)
-        {
+        if self.denied_recently(&origin.session, arrival) {
             return false;
         }
         let _one_at_a_time = lock(&self.prompting);
-        // 排队期间同一会话的另一个请求可能已经得到授权
+        // 排队期间同一会话的另一个请求可能已经得到授权，或者刚被拒绝
         if self.touch_cli(&origin.session) {
             return true;
         }
         let now = Instant::now();
-        if now.saturating_duration_since(arrival) > PROMPT_TIMEOUT {
+        if self.denied_recently(&origin.session, now) || now >= deadline {
             return false;
         }
         let epoch = self.epoch();
-        let deadline = now.checked_add(PROMPT_TIMEOUT).unwrap_or(now);
         let accepted = self.prompt.authorize_cli(origin, deadline) && Instant::now() <= deadline;
         // 确认期间锁定过：授权作废
         let still = accepted && self.vault().is_unlocked() && self.epoch() == epoch;
@@ -289,9 +296,10 @@ impl Developer {
         }
     }
 
-    /// SSH 签名授权（`spec/ssh-agent.md` §4）。
+    /// SSH 签名授权（`spec/ssh-agent.md` §4）。确认的期限与 CLI 相同，从请求到达时算起。
     pub(crate) fn authorize_ssh(&self, request: &SshRequest, item: Id128) -> bool {
         let arrival = Instant::now();
+        let deadline = arrival.checked_add(PROMPT_TIMEOUT).unwrap_or(arrival);
         let force_ask = request.forwarded;
         if !force_ask {
             match request.policy {
@@ -309,12 +317,10 @@ impl Developer {
         {
             return true;
         }
-        let now = Instant::now();
-        if now.saturating_duration_since(arrival) > PROMPT_TIMEOUT {
+        if Instant::now() >= deadline {
             return false;
         }
         let epoch = self.epoch();
-        let deadline = now.checked_add(PROMPT_TIMEOUT).unwrap_or(now);
         let accepted = self.prompt.authorize_ssh(request, deadline) && Instant::now() <= deadline;
         let still = accepted && self.vault().is_unlocked() && self.epoch() == epoch;
         if still && !force_ask && request.policy == AgentPolicy::Session {
@@ -383,3 +389,7 @@ impl Developer {
         grants.ssh.clear();
     }
 }
+
+#[cfg(test)]
+#[path = "review6_authorization.rs"]
+mod review6_authorization;
