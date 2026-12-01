@@ -50,18 +50,51 @@ export function findChromium() {
 /** 没有找到浏览器时的提示。 */
 export const NO_CHROMIUM = "没有找到 Playwright 的 Chromium（安装：npx playwright install chromium；或用 KEEVO_CHROME 指定）";
 
+const TESTING_DOMAIN = "com.google.chrome.for.testing";
+
+/** Chrome for Testing 现在的 AppleLanguages 偏好；没有设置时为 `null`。 */
+function appleLanguages() {
+  try {
+    const out = execFileSync("defaults", ["read", TESTING_DOMAIN, "AppleLanguages"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out
+      .replace(/[()\n]/g, "")
+      .split(",")
+      .map((s) => s.trim().replace(/^"|"$/g, ""))
+      .filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 export async function launchChrome(chrome, args, env) {
   // 界面语言固定为中文：测试按中文文字断言（扩展按浏览器的界面语言选择中文或英文）。macOS 上 Chrome 不理会 --lang，
   // 界面语言取自应用的 AppleLanguages 偏好（CI 的运行器是英文系统）；在命令行上带 -AppleLanguages 又会让管道模式
-  // 无法启动。因此对只用于测试的 Chrome for Testing 写入它自己的偏好，不改品牌版 Chrome 的设置。
+  // 无法启动。因此对只用于测试的 Chrome for Testing 写入它自己的偏好，不改品牌版 Chrome 的设置；浏览器退出后恢复
+  // 原来的值（原来没有就删除），不在临时目录之外留下改动（第六轮评审 §4）。
   const lang = ["--lang=zh-CN"];
+  let restore = () => {};
   if (process.platform === "darwin" && chrome.includes("Google Chrome for Testing.app")) {
-    execFileSync("defaults", ["write", "com.google.chrome.for.testing", "AppleLanguages", "-array", "zh-CN"]);
+    const previous = appleLanguages();
+    if (previous?.length !== 1 || previous[0] !== "zh-CN") {
+      execFileSync("defaults", ["write", TESTING_DOMAIN, "AppleLanguages", "-array", "zh-CN"]);
+      restore = () => {
+        try {
+          if (previous === null) execFileSync("defaults", ["delete", TESTING_DOMAIN, "AppleLanguages"], { stdio: "ignore" });
+          else execFileSync("defaults", ["write", TESTING_DOMAIN, "AppleLanguages", "-array", ...previous]);
+        } catch {
+          // 恢复失败只影响 Chrome for Testing 的界面语言
+        }
+      };
+    }
   }
   const proc = spawn(chrome, [...args, ...lang, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging"], {
     env,
     stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
   });
+  proc.once("exit", () => restore());
   let stderr = "";
   proc.stderr.on("data", (d) => {
     stderr += d;

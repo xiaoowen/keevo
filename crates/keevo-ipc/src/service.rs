@@ -161,6 +161,12 @@ pub trait PairingStore {
         let _ = (extension_public, now);
         false
     }
+    /// `candidates` 的使用信息（按最近使用排序、v4 的 `last_used`）：这个配对是否已被允许在 `site` 上填充
+    /// （逐项授权或"所有网站"）。没有时按标题排序、不带标记（§5.7，第六轮评审 L15）。默认不允许。
+    fn site_authorized(&self, extension_public: &[u8; 32], site: &str) -> bool {
+        let _ = (extension_public, site);
+        false
+    }
     /// v3 `search`：用户是否已允许这个配对在这次解锁（`epoch`）中搜索全部条目（§5.6）。默认不允许。
     fn search_allowed(&self, extension_public: &[u8; 32], epoch: u64) -> bool {
         let _ = (extension_public, epoch);
@@ -249,6 +255,11 @@ impl PairingStore for MemoryPairingStore {
     /// 测试用：不做按站点授权。
     fn fill_gate(&mut self, _: &[u8; 32], _: &str, _: &str, _: Instant) -> FillGate {
         FillGate::Allowed
+    }
+
+    /// 测试用：与 `fill_gate` 一致，所有站点都视为已允许。
+    fn site_authorized(&self, _: &[u8; 32], _: &str) -> bool {
+        true
     }
 
     /// 测试用：不限制保存次数。
@@ -887,11 +898,24 @@ impl ServiceConnection {
                         }
                     }
                     Call::Candidates { url } if !backend.is_locked() => {
-                        let gate = backend.site(url).map(|site| {
-                            store.candidates_gate(&record.extension_public, &site, Instant::now())
+                        // 频率限制、匹配与相似域名都用同一个规范化后的站点（第六轮评审 L3）。v4 起只接受 http(s)
+                        // 网址，解析失败时不查保险库；v1 已冻结，v1–v3 照旧（不计数，按 url 匹配，没有相似域名），
+                        // 只是不给出使用的先后
+                        let site = backend.site(url);
+                        let gate = site.as_ref().map(|site| {
+                            store.candidates_gate(&record.extension_public, site, Instant::now())
                         });
-                        match gate {
-                            Some(QueryGate::Limited { first }) => {
+                        match (site, gate) {
+                            (None, _) if version >= 4 => ServerMessage::Err {
+                                id: request.id,
+                                error: ErrorBody {
+                                    code: ErrorCode::BadRequest,
+                                },
+                            },
+                            (None, _) => {
+                                candidates_reply(request.id, url, "", version, false, backend)
+                            }
+                            (_, Some(QueryGate::Limited { first })) => {
                                 if first {
                                     extra.push(Output::QueriesLimited {
                                         extension_public: record.extension_public,
@@ -906,7 +930,10 @@ impl ServiceConnection {
                                     },
                                 }
                             }
-                            _ => handle(&request, version, backend),
+                            (Some(site), _) => {
+                                let by_use = store.site_authorized(&record.extension_public, &site);
+                                candidates_reply(request.id, url, &site, version, by_use, backend)
+                            }
                         }
                     }
                     Call::Search { query, ask } if !backend.is_locked() => {
@@ -1275,14 +1302,30 @@ fn plain(items: Vec<crate::message::Candidate>) -> Vec<crate::message::Candidate
         .collect()
 }
 
-/// `candidates` 的结果。v4 起，几个条目中最近使用的那个带 `last_used`；没有条目时带 `lookalike`（§5.7）。
-/// 更早的版本消息集合是封闭的，两者都不带。
-fn candidates_reply(id: u32, url: &str, version: u32, backend: &dyn VaultBackend) -> ServerMessage {
+/// `candidates` 的结果。`site` 是 `url` 规范化后的站点。
+///
+/// - 使用信息只给已经允许在这个站点上填充的配对（`by_use`，§5.7，第六轮评审 L15）：此时按最近使用排序，v4 起
+///   几个条目中最近使用的那个带 `last_used`；否则按标题排序、不带标记。排序在截断到 20 个之前，截断留下哪些
+///   条目也不反映使用情况。各版本相同。
+/// - v4 起，没有条目时带 `lookalike`（§5.7），只按规范化后的站点判断。更早的版本消息集合是封闭的，不带。
+fn candidates_reply(
+    id: u32,
+    url: &str,
+    site: &str,
+    version: u32,
+    by_use: bool,
+    backend: &dyn VaultBackend,
+) -> ServerMessage {
+    let mut all = backend.candidates(url);
+    if !by_use {
+        all.sort_by_cached_key(|c| (c.title.to_lowercase(), c.subtitle.to_lowercase()));
+        all = plain(all);
+    }
     // 有界返回：最多 20 个，标题与副标题截短，只用于显示（§5.2）
-    let items = bounded(backend.candidates(url), MAX_CANDIDATES);
+    let items = bounded(all, MAX_CANDIDATES);
     let (items, lookalike) = if version >= 4 {
         let lookalike = if items.is_empty() {
-            backend.lookalike(url)
+            backend.lookalike(site)
         } else {
             None
         };
@@ -1471,10 +1514,11 @@ fn handle(request: &Request, version: u32, backend: &dyn VaultBackend) -> Server
     }
     match &request.call {
         Call::Status => status_reply(id, version, backend),
-        Call::Candidates { url } => candidates_reply(id, url, version, backend),
-        // fill 一律经由 gated_fill（按站点授权与频率限制），写操作一律经由 prepare_write，v3 的三个方法与 v4 的
-        // recent 在会话分派中处理；走到这里说明调用方绕过了它们，拒绝
-        Call::Fill { .. }
+        // candidates 在会话分派中处理（频率限制与使用信息的授权），fill 一律经由 gated_fill（按站点授权与频率
+        // 限制），写操作一律经由 prepare_write，v3 的三个方法与 v4 的 recent 在会话分派中处理；走到这里说明
+        // 调用方绕过了它们，拒绝
+        Call::Candidates { .. }
+        | Call::Fill { .. }
         | Call::Save { .. }
         | Call::Update { .. }
         | Call::Search { .. }

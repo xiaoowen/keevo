@@ -259,6 +259,15 @@ impl PairingCache {
         FillGate::Allowed
     }
 
+    /// 这个配对是否已被允许在 `site` 上填充：选了"所有网站"，或至少有一项该站点的授权（`spec/ipc.md` §5.7）。
+    fn site_authorized(&self, pk: &[u8; 32], site: &str) -> bool {
+        self.all_sites.contains(pk)
+            || self
+                .authorizations
+                .get(pk)
+                .is_some_and(|set| set.iter().any(|a| a.site == site))
+    }
+
     /// `candidates` 的频率限制：任意 10 分钟内最多 [`QUERY_DISTINCT_LIMIT`] 个不同站点，重复查询同一站点不计数。
     /// 计数只在内存中。超过时只在本时间窗内第一次被拒时要求提示。
     fn query_gate(
@@ -360,6 +369,10 @@ impl PairingStore for Live<'_> {
 
     fn search_allowed(&self, pk: &[u8; 32], epoch: u64) -> bool {
         self.0.search.get(pk) == Some(&epoch)
+    }
+
+    fn site_authorized(&self, pk: &[u8; 32], site: &str) -> bool {
+        self.0.site_authorized(pk, site)
     }
 
     fn allow_search(&mut self, pk: &[u8; 32], epoch: u64) {

@@ -61,6 +61,8 @@
 
   let anchor: HTMLInputElement | null = null;
   let anchorKind: Kind = "login";
+  /** 锚点获得焦点（或快捷键打开菜单）时所在的表单。生成的密码填入之前核对它没有变（第六轮评审 L6）。 */
+  let anchorForm: HTMLFormElement | null = null;
   let icon: { host: HTMLElement; button: HTMLButtonElement } | null = null;
   interface Rect {
     left: number;
@@ -141,16 +143,21 @@
     return own;
   }
 
-  /** 字段外层的范围：穿过 shadow root，到最近的表单，没有表单时是文档。 */
-  function outerScope(el: Element): ParentNode {
+  /** 字段所属的表单：穿过 shadow root，到最近的表单（输入框的 `form` 属性优先）；没有时为 `null`。 */
+  function formOf(el: Element): HTMLFormElement | null {
     let node = el;
     for (;;) {
       const form = (node instanceof HTMLInputElement && node.form) || node.closest("form");
       if (form) return form;
       const root = node.getRootNode();
-      if (!(root instanceof ShadowRoot)) return root as Document;
+      if (!(root instanceof ShadowRoot)) return null;
       node = root.host;
     }
+  }
+
+  /** 字段外层的范围：所属的表单，没有表单时是文档。 */
+  function outerScope(el: Element): ParentNode {
+    return formOf(el) ?? (el.getRootNode() instanceof ShadowRoot ? document : (el.getRootNode() as Document));
   }
 
   /** 组合树（展开 shadow root 之后）中的先后：负数表示 a 在 b 之前。 */
@@ -538,9 +545,22 @@
    */
   function fillNewPassword(m: FillNewPasswordMessage): FillOutcome {
     if (location.origin !== m.origin) return "origin_changed";
-    if (m.anchored && !anchor) return "no_password_field";
-    const scope = m.anchored && anchor ? outerScope(anchor) : document;
-    const all = deepQuery<HTMLInputElement>(scope, 'input[type="password"]').filter(editable);
+    if (m.anchored) {
+      // 只填锚点所在表单的新密码框（第六轮评审 L6）：锚点仍在页面中、仍是可编辑的密码框，所属表单与打开菜单时
+      // 相同。锚点是新密码框时，同一表单中标为新密码的框（新密码与确认）一起填；否则、以及没有表单时，只填锚点
+      if (!anchor || !anchor.isConnected || anchor.type !== "password" || !editable(anchor)) return "no_password_field";
+      const form = formOf(anchor);
+      if (form !== anchorForm) return "no_password_field";
+      const fresh = form
+        ? deepQuery<HTMLInputElement>(form, 'input[type="password"]').filter(
+            (el) => editable(el) && formOf(el) === form && autocomplete(el).includes("new-password"),
+          )
+        : [];
+      const targets = fresh.includes(anchor) ? fresh : [anchor];
+      for (const el of targets) setValue(el, m.password);
+      return "filled";
+    }
+    const all = deepQuery<HTMLInputElement>(document, 'input[type="password"]').filter(editable);
     const fresh = all.filter((el) => autocomplete(el).includes("new-password"));
     const targets = fresh.length > 0 ? fresh : all.length >= 3 ? all.slice(1) : all;
     if (targets.length === 0) return "no_password_field";
@@ -710,6 +730,7 @@
       if (!kind) return;
       if (menu && target !== anchor) closeMenu(false);
       anchor = target as HTMLInputElement;
+      anchorForm = formOf(anchor);
       anchorKind = kind;
       if (visible(anchor)) showIcon(anchor);
       else showIconOnceRevealed(anchor);
@@ -832,6 +853,7 @@
         const kind = document.hasFocus() ? classify(focused) : null;
         if (kind) {
           anchor = focused as HTMLInputElement;
+          anchorForm = formOf(anchor);
           anchorKind = kind;
           showIcon(anchor);
           void openMenu();

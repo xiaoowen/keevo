@@ -57,14 +57,39 @@ interface Stored {
 let state: ViewState = { status: "idle" };
 let port: chrome.runtime.Port | null = null;
 let client: KeevoClient | null = null;
-/** 协商用的协议版本：默认最新；Keevo 回答 unsupported_version 时逐级退回（Service Worker 重启后重新尝试）。 */
+/** 协商用的协议版本：默认最新；Keevo 回答 unsupported_version 时逐级退回（Service Worker 重启后重新尝试），
+ * 但不低于这个服务认证过的最高版本（{@link versionFloor}）。 */
 let protocolVersion: number | undefined;
+/** 弹窗意图的领取依次进行：读取与删除之间有 await，两个弹窗同时打开时只能有一个取到（第六轮评审 L5）。 */
+let intentQueue: Promise<unknown> = Promise.resolve();
 /** 弹窗关闭后，在 Keevo 中完成解锁或搜索允许时重新打开弹窗的时限。 */
 const REOPEN_WINDOW_MS = 2 * 60_000;
 /** 页内菜单请弹窗打开之后，这个请求的有效时间。 */
 const POPUP_INTENT_MS = 30_000;
 const pending = new Map<number, (m: ServerMessage | null) => void>();
 const ready = init({ module_or_path: chrome.runtime.getURL("wasm/keevo_wasm_bg.wasm") });
+
+/**
+ * 这个服务（按服务公钥）已经认证过的最高协议版本；没有记录时为 0。`unsupported_version` 是握手之前、未经认证的
+ * 控制帧，会话连接时不因它退到这个版本以下（spec/ipc.md §5.5，第六轮评审 L1）。重新配对时按配对时的版本重新记录：
+ * 换回旧版 Keevo 的用户重新配对即可。
+ */
+async function versionFloor(): Promise<number> {
+  const { servicePublic, versionFloor: floor } = (await chrome.storage.local.get(["servicePublic", "versionFloor"])) as {
+    servicePublic?: string;
+    versionFloor?: { service: string; version: number };
+  };
+  return floor && servicePublic && floor.service === servicePublic ? floor.version : 0;
+}
+
+/** 会话以 `version` 建立（握手已认证）：记下这个服务的最高版本。`reset` 用于新的配对。 */
+async function recordVersion(version: number, reset = false): Promise<void> {
+  const { servicePublic } = (await chrome.storage.local.get("servicePublic")) as { servicePublic?: string };
+  if (!servicePublic) return;
+  if (reset || version > (await versionFloor())) {
+    await chrome.storage.local.set({ versionFloor: { service: servicePublic, version } });
+  }
+}
 
 async function stored(): Promise<Stored> {
   return (await chrome.storage.local.get(["extKey", "servicePublic", "name"])) as Stored;
@@ -145,9 +170,11 @@ async function onEvent(e: ClientEventJson): Promise<void> {
       break;
     case "paired":
       await chrome.storage.local.set({ servicePublic: e.service_public });
+      if (client) await recordVersion(client.version(), true);
       state = { status: "connected", locked: false };
       break;
     case "established":
+      if (client) await recordVersion(client.version());
       state = { status: "connected", locked: false };
       void refreshStatus();
       break;
@@ -174,7 +201,13 @@ async function onEvent(e: ClientEventJson): Promise<void> {
       // 旧版 Keevo 不支持这个版本：退回低一个的版本重新连接（spec/ipc.md §5.5）。v1 中没有保存与更新，v2 中没有搜索、打开与解锁
       const mode = state.status === "pairing" ? "pair" : "session";
       if (e.code === "unsupported_version" && client && client.version() > 1) {
-        protocolVersion = client.version() - 1;
+        const lower = client.version() - 1;
+        // 这个 Keevo 认证过更高的版本：未经认证的控制帧不足以让扩展悄悄失去新版本的保护（第六轮评审 L1）
+        if (mode === "session" && lower < (await versionFloor())) {
+          teardown({ status: "error", error: "version_downgrade" });
+          break;
+        }
+        protocolVersion = lower;
         teardown({ status: "connecting" });
         // 配对需要用户重新发起（扩展不得自动重试配对，§4.2 第 8 步）
         if (mode === "session") await connect("session");
@@ -382,11 +415,38 @@ async function generated(recipe: Recipe): Promise<{ value: string; entropy: numb
   }
 }
 
-/** v4：`url` 没有匹配的登录、却像一个保存过的网站时，Keevo 给出那个网站（spec/ipc.md §5.7）。 */
-async function lookalikeOf(url: string): Promise<Lookalike | undefined> {
-  if (!client || client.version() < 4 || state.status !== "connected" || state.locked) return undefined;
+/**
+ * v4：`url` 是否像一个保存过的网站（spec/ipc.md §5.7）。没有得到回答（出错、超时、被限制、未连接）时为
+ * `unknown`，不能当作"不像"（第六轮评审 L7）；v4 之前的 Keevo 没有这项检查，为 `unavailable`。
+ */
+type LookalikeCheck =
+  | { kind: "none" }
+  | { kind: "lookalike"; lookalike: Lookalike }
+  | { kind: "unknown" }
+  | { kind: "unavailable" };
+
+async function lookalikeOf(url: string): Promise<LookalikeCheck> {
+  if (!client || client.version() < 4) return { kind: "unavailable" };
+  if (state.status !== "connected" || state.locked) return { kind: "unknown" };
   const m = await request({ method: "candidates", params: { url } });
-  return m && "result" in m && "items" in m.result ? m.result.lookalike : undefined;
+  if (!m || !("result" in m) || !("items" in m.result)) return { kind: "unknown" };
+  return m.result.lookalike ? { kind: "lookalike", lookalike: m.result.lookalike } : { kind: "none" };
+}
+
+/** 领取页内菜单留下的弹窗意图：只在刚刚请求时（30 秒内）有效，取走即作废；依次领取，只有一个弹窗取到。 */
+function takePopupIntent(): Promise<"search" | "generate" | undefined> {
+  const next = intentQueue.then(async () => {
+    const { popupIntent } = (await chrome.storage.session.get("popupIntent")) as {
+      popupIntent?: { intent: "search" | "generate"; at: number };
+    };
+    if (!popupIntent) return undefined;
+    await chrome.storage.session.remove("popupIntent");
+    // 时钟回拨时年龄为负：不算有效
+    const age = Date.now() - popupIntent.at;
+    return age >= 0 && age < POPUP_INTENT_MS ? popupIntent.intent : undefined;
+  });
+  intentQueue = next.catch(() => undefined);
+  return next;
 }
 
 function errorOf(m: ServerMessage | null): string {
@@ -404,10 +464,8 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       const { searchResume } = (await chrome.storage.session.get("searchResume")) as { searchResume?: { query: string; at: number } };
       const resume = searchResume && Date.now() - searchResume.at < REOPEN_WINDOW_MS ? { query: searchResume.query } : undefined;
       if (searchResume) await chrome.storage.session.remove("searchResume");
-      // 页内菜单请弹窗打开（搜索全部条目、生成密码的更多选项）：只在刚刚请求时有效，取走即作废
-      const { popupIntent } = (await chrome.storage.session.get("popupIntent")) as { popupIntent?: { intent: "search" | "generate"; at: number } };
-      if (popupIntent) await chrome.storage.session.remove("popupIntent");
-      const intent = popupIntent && Date.now() - popupIntent.at < POPUP_INTENT_MS ? popupIntent.intent : undefined;
+      // 页内菜单请弹窗打开（搜索全部条目、生成密码的更多选项）
+      const intent = await takePopupIntent();
       return {
         state,
         ...(intent ? { intent } : {}),
@@ -470,8 +528,10 @@ async function handle(req: PopupRequest): Promise<PopupResponse> {
       const tab = await activeTab();
       if (!tab || !/^https?:/.test(tab.url)) return { state, error: "no_tab" };
       if (!client || client.version() < 2) return { state, error: "unsupported" };
-      // 网址像一个保存过的网站时不在这里新建登录（弹窗里按钮已不可用，这里再核对一次）
-      if ((await lookalikeOf(tab.url)) !== undefined) return { state, error: "lookalike" };
+      // 网址像一个保存过的网站时不在这里新建登录（弹窗里按钮已不可用，这里再核对一次）；核对不了时也不新建
+      const check = await lookalikeOf(tab.url);
+      if (check.kind === "lookalike") return { state, error: "lookalike" };
+      if (check.kind === "unknown" && state.status === "connected" && !state.locked) return { state, error: "lookalike_unknown" };
       const m = await request({
         method: "save",
         params: { url: tab.url, username: req.username.slice(0, 1024), password: req.password.slice(0, 4096) },
@@ -654,9 +714,11 @@ async function onSubmitted(tabId: number, url: string, username: string, passwor
   await settled();
   if (state.status !== "connected" || state.locked || !client || client.version() < 2) return;
   const m = await request({ method: "candidates", params: { url } });
-  const candidates: Candidate[] = m && "result" in m && "items" in m.result ? m.result.items : [];
+  // 没有得到回答（出错、超时、被限制）：不知道是否已有这个账户、网址是否像保存过的网站，不提示（第六轮评审 L7）
+  if (!m || !("result" in m) || !("items" in m.result)) return;
+  const candidates: Candidate[] = m.result.items;
   // 网址像一个保存过的网站：不提示保存，免得把仿冒网站存成一个新条目（docs/security.md §12）
-  if (m && "result" in m && "items" in m.result && m.result.lookalike) return;
+  if (m.result.lookalike) return;
   const same = candidates.find((c) => username !== "" && c.subtitle.toLocaleLowerCase() === username.toLocaleLowerCase());
   const target = same ?? (username === "" && candidates.length === 1 ? candidates[0] : undefined);
   let offer: Offer;

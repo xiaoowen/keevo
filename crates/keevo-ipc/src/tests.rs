@@ -1548,11 +1548,11 @@ fn candidate_queries_can_be_limited() {
     let (m, limited) = ask(&mut client, &mut conn, "https://b.example/", &mut seen);
     assert_eq!(error_code(&m), Some(ErrorCode::NotAuthorized));
     assert!(!limited, "只通知一次");
-    let (m, _) = ask(&mut client, &mut conn, "about:blank", &mut seen);
-    assert!(
-        matches!(m, ServerMessage::Ok { .. }),
-        "非 http(s) 网址不计数"
-    );
+    // 非 http(s) 网址：bad_request，不计数，也不查保险库（第六轮评审 L3）
+    for url in ["about:blank", "ftp://githab.com", "githab.com"] {
+        let (m, _) = ask(&mut client, &mut conn, url, &mut seen);
+        assert_eq!(error_code(&m), Some(ErrorCode::BadRequest), "{url}");
+    }
     assert_eq!(seen.len(), 3);
 }
 
@@ -1875,4 +1875,66 @@ fn v4_last_used_lookalike_and_recent() {
         (Vec::new(), None)
     );
     assert!(v3.request(Call::Recent).is_err());
+}
+
+/// 使用信息只给已允许在这个站点上填充的配对（§5.7，第六轮评审 L15）：没有授权时按标题排序、不带记号，
+/// 相似域名照旧（它在规范中写明会公开保存过的网站，并受同一个频率限制）。
+#[test]
+fn review6_ip3_usage_needs_site_authorization() {
+    use crate::service::PairingRecord;
+    struct NoSites<'a>(
+        &'a mut MemoryPairingStore,
+        &'a std::cell::RefCell<Vec<String>>,
+    );
+    impl PairingStore for NoSites<'_> {
+        fn find(&self, pk: &[u8; 32]) -> Option<PairingRecord> {
+            self.0.find(pk)
+        }
+        fn save(&mut self, r: PairingRecord) -> std::io::Result<()> {
+            self.0.save(r)
+        }
+        fn revoke(&mut self, pk: &[u8; 32]) -> std::io::Result<()> {
+            self.0.revoke(pk)
+        }
+        fn site_authorized(&self, _: &[u8; 32], site: &str) -> bool {
+            self.1.borrow_mut().push(site.to_owned());
+            false
+        }
+    }
+    let mut svc = Service::new();
+    let (mut client, _, mut conn) = pair(&mut svc, true);
+    // site_authorized 只拿到 &self：记录放在 RefCell 中
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut ask = |url: &str| {
+        let (_, frame) = client
+            .request(Call::Candidates { url: url.into() })
+            .unwrap();
+        let d = collect(conn.on_frame(
+            &frame,
+            &mut NoSites(&mut svc.store.borrow_mut(), &asked),
+            &svc.backend,
+        ));
+        match reply_of(&mut client, &d) {
+            ServerMessage::Ok {
+                result: CallResult::Candidates { items, lookalike },
+                ..
+            } => (items, lookalike),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (items, _) = ask("https://gitlab.com/users/sign_in");
+    assert_eq!(
+        items.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+        ["GitLab", "GitLab（工作）"],
+        "按标题排序"
+    );
+    assert!(items.iter().all(|c| c.last_used.is_none()));
+    let (items, lookalike) = ask("https://glthub.com/login");
+    assert!(items.is_empty());
+    assert_eq!(lookalike.map(|l| l.saved).as_deref(), Some("github.com"));
+    assert_eq!(
+        asked.borrow().first().map(String::as_str),
+        Some("https://gitlab.com"),
+        "按规范化后的站点判断授权"
+    );
 }

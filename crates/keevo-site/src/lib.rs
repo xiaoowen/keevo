@@ -58,16 +58,28 @@ fn is_ip(host: &str) -> bool {
     host.starts_with('[') || host.contains(':') || host.parse::<Ipv4Addr>().is_ok()
 }
 
+/// DNS 名称的上限（RFC 1035）：整个名称 253 字节、每个标签 63 字节，因此最多 127 个标签。
+const MAX_HOST_LEN: usize = 253;
+const MAX_LABEL_LEN: usize = 63;
+
 /// 主机的可注册域名（eTLD+1），如 `passport.aliyun.com` → `aliyun.com`、`a.sina.com.cn` → `sina.com.cn`。
-/// 公共后缀本身、IP 地址、空主机或含空标签的主机没有可注册域名。主机应已规范化（小写、punycode）。
+/// 公共后缀本身、IP 地址、空主机、含空标签的主机，以及超出 DNS 长度上限的主机没有可注册域名。主机应已规范化
+/// （小写、punycode）。先检查长度：计算量随标签数平方增长，上限保证它有界（第六轮评审 IP5）。
 #[must_use]
 pub fn registrable_domain(host: &str) -> Option<String> {
-    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-    if host.is_empty() || is_ip(&host) {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.is_empty() || host.len() > MAX_HOST_LEN {
+        return None;
+    }
+    let host = host.to_ascii_lowercase();
+    if is_ip(&host) {
         return None;
     }
     let labels: Vec<&str> = host.split('.').collect();
-    if labels.iter().any(|l| l.is_empty()) {
+    if labels
+        .iter()
+        .any(|l| l.is_empty() || l.len() > MAX_LABEL_LEN)
+    {
         return None;
     }
     let n = labels.len();
@@ -173,6 +185,22 @@ mod tests {
         assert_eq!(rd("a..com"), None);
         assert_eq!(rd("127.0.0.1"), None);
         assert_eq!(rd("[::1]"), None);
+        // DNS 的长度上限（第六轮评审 IP5）：超出时直接没有可注册域名，不做按标签数平方增长的计算
+        let label = "a".repeat(63);
+        assert_eq!(
+            rd(&format!("{label}.com")).as_deref(),
+            Some(format!("{label}.com").as_str())
+        );
+        assert_eq!(rd(&format!("{}a.com", label)), None);
+        let many = format!("{}com", "a.".repeat(126));
+        assert_eq!(many.len(), 255);
+        assert_eq!(rd(&many), None);
+        let start = std::time::Instant::now();
+        assert_eq!(rd(&"a.".repeat(500_000)), None);
+        assert!(start.elapsed() < std::time::Duration::from_millis(200));
+        let ok = format!("{}com", "a.".repeat(125));
+        assert_eq!(ok.len(), 253);
+        assert_eq!(rd(&ok).as_deref(), Some("a.com"));
     }
 
     #[test]

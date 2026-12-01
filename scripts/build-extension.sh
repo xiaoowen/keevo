@@ -46,6 +46,8 @@ echo "扩展已构建：$EXT/dist（在 chrome://extensions 中用「加载已�
 if [[ "${1:-}" == "--test" ]]; then
   cd "$ROOT"
   cargo build -p keevo-native-host -p keevo-service --locked
+  # 第六轮评审的扩展约定（只 mock 平台接口，执行编译后的函数）
+  node --test "$EXT/test/review6_contracts.mjs"
   node "$EXT/test/e2e.mjs"
   node "$EXT/test/browser.mjs"
   node "$EXT/test/corpus.mjs"

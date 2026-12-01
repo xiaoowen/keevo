@@ -99,6 +99,8 @@ pub trait PairingPrompt: Send + Sync {
 
 /// 推送事件时写入的时限：对端不读取时不让推送的线程一直等下去。
 const EVENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// 普通回复的写入时限：处理线程写入时持有连接的锁，对端不读取时也不能无限期持有（第六轮评审 L4）。
+const RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 一个连接中处理线程与推送事件的线程共用的部分。
 ///
@@ -111,6 +113,37 @@ struct Slot {
     pending: AtomicBool,
     /// 用于主动断开与推送事件的 socket 句柄。
     stream: UnixStream,
+}
+
+/// 连接的锁（[`VaultService::conn`]）。放开时补发持有期间到来的锁定状态变化：推送方拿不到锁时直接返回、
+/// 由持有者补发，所以每一处放开连接锁的地方都必须交接（第六轮评审 L4）。补发失败时断开连接。
+struct ConnGuard<'a> {
+    service: &'a VaultService,
+    slot: &'a Slot,
+    conn: Option<MutexGuard<'a, ServiceConnection>>,
+}
+
+impl std::ops::Deref for ConnGuard<'_> {
+    type Target = ServiceConnection;
+    fn deref(&self) -> &ServiceConnection {
+        // 只在 Drop 中取走
+        self.conn.as_deref().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl std::ops::DerefMut for ConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut ServiceConnection {
+        self.conn.as_deref_mut().unwrap_or_else(|| unreachable!())
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        drop(self.conn.take());
+        if !self.service.push_pending(self.slot) {
+            let _ = self.slot.stream.shutdown(Shutdown::Both);
+        }
+    }
 }
 
 /// 已建立会话的登记表：连接编号 → (扩展公钥, 连接)。
@@ -213,8 +246,21 @@ impl VaultService {
         }
     }
 
+    /// 取连接的锁。放开时自动补发期间到来的锁定状态变化（[`ConnGuard`]）；除了推送方的 `try_lock`，
+    /// 取连接锁一律经由这里。
+    fn conn<'a>(&'a self, slot: &'a Slot) -> ConnGuard<'a> {
+        ConnGuard {
+            service: self,
+            slot,
+            conn: Some(lock(&slot.conn)),
+        }
+    }
+
     /// 推送尚未送出的锁定状态变化。连接正被别的线程持有时直接返回：持有者放开之后会再调用一次，那时
     /// `pending` 仍然是 `true`（先置位、后尝试加锁）。返回 `false` 表示连接应关闭。
+    ///
+    /// 事件是取连接锁之后采样到的状态；采样之后状态又变化时，`pending` 已被重新置位，循环再发一个事件，
+    /// 所以最后一个事件总是当前的状态（`spec/ipc.md` §5.4）。
     fn push_pending(&self, slot: &Slot) -> bool {
         while slot.pending.load(Ordering::SeqCst) {
             let mut conn = match slot.conn.try_lock() {
@@ -369,16 +415,19 @@ impl VaultService {
         });
         loop {
             // 配对进行中时，按绝对截止时间读取：到期即断开，释放连接与配对闸门（§4.2）
+            // 这把短锁放开时同样补发（ConnGuard 的 Drop）
+            let deadline = self.conn(&slot).pairing_deadline();
             let mut reader = DeadlineReader {
                 stream: &stream,
-                deadline: lock(&slot.conn).pairing_deadline(),
+                deadline,
             };
             let Ok(frame) = read_socket_frame(&mut reader) else {
                 break;
             };
             let keep = {
-                // 从处理这一帧到发完全部输出一直持有连接：加密与写入的先后一致（见 [`Slot`]）
-                let mut conn = lock(&slot.conn);
+                // 从处理这一帧到发完全部输出一直持有连接：加密与写入的先后一致（见 [`Slot`]）。放开时补发这一帧
+                // 处理期间发生的锁定或解锁（ConnGuard 的 Drop；补发失败时断开，下一次读取随即失败）
+                let mut conn = self.conn(&slot);
                 let outputs = {
                     let mut vault = lock(&self.vault);
                     let mut pairings = lock(&self.pairings);
@@ -396,8 +445,7 @@ impl VaultService {
                 self.register(id, &conn, &slot)
                     && self.emit(id, &mut stream, &slot, &mut conn, outputs)
             };
-            // 处理这一帧期间发生的锁定或解锁，在放开连接之后补发
-            if !keep || !self.push_pending(&slot) {
+            if !keep {
                 break;
             }
         }
@@ -444,7 +492,7 @@ impl VaultService {
                             }
                             Some(left)
                         }
-                        None => None,
+                        None => Some(RESPONSE_WRITE_TIMEOUT),
                     };
                     if stream.set_write_timeout(timeout).is_err()
                         || write_socket_frame(stream, &frame).is_err()
@@ -584,8 +632,12 @@ impl VaultService {
 impl VaultService {
     /// 执行协议 v2 的写操作（`spec/ipc.md` §5.5）。更新先请用户确认，等待期间不持有任何锁；
     /// 保存成功后为这个配对记下该条目在该站点的授权（凭据本来就是扩展提供的）。
+    ///
+    /// 提交点在同时持有保险库与配对的锁时：配对仍然有效、解锁代次与请求到达时相同，才写入（第六轮评审 L2）。
+    /// 等待确认期间撤销了配对，或锁定后又解锁，先前的确认都不再有效。
     fn write(&self, request: &WriteRequest) -> Result<String, keevo_ipc::message::ErrorCode> {
         use keevo_ipc::message::ErrorCode;
+        let epoch = lock(&self.vault).unlock_epoch();
         if request.needs_confirmation() {
             let changed = match &request.op {
                 WriteOp::Update {
@@ -607,9 +659,18 @@ impl VaultService {
             }
         }
         let mut vault = lock(&self.vault);
+        let mut cache = lock(&self.pairings);
+        if !vault.is_unlocked() {
+            return Err(ErrorCode::Locked);
+        }
+        if epoch.is_none()
+            || vault.unlock_epoch() != epoch
+            || Live(&mut cache).find(&request.extension_public).is_none()
+        {
+            return Err(ErrorCode::NotAuthorized);
+        }
         let item_id = crate::write::apply(&mut vault, request)?;
         if matches!(request.op, WriteOp::Save { .. }) {
-            let mut cache = lock(&self.pairings);
             // 授权写入失败不影响保存本身：之后第一次填充时再请用户确认
             let _ = Bound {
                 cache: &mut cache,
@@ -904,4 +965,5 @@ mod tests {
         );
         fs::remove_dir_all(&dir).unwrap();
     }
+    include!("review6_server.rs");
 }

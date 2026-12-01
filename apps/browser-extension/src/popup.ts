@@ -62,6 +62,8 @@ const ERRORS: Record<string, string> = {
   bad_request: t("通信出错，请重试。"),
   protocol: t("通信出错，请重试。"),
   lookalike: t("这个网址像一个保存过的网站，不能在这里新建登录。请先核对地址栏。"),
+  lookalike_unknown: t("暂时无法核对这个网址是否像保存过的网站，没有新建登录。请稍后重试。"),
+  version_downgrade: t("Keevo 拒绝了这个浏览器以前用过的通信版本。如果你刚换回旧版的 Keevo，请重新配对；否则请检查是否有其他程序在干扰。"),
   failed: t("操作没有完成，请重试。"),
 };
 
@@ -102,6 +104,8 @@ interface View {
   candidates: Candidate[];
   /** v4：当前网站没有匹配的登录，但网址像一个保存过的网站。 */
   lookalike: Lookalike | null;
+  /** v4：这一次 candidates 没有得到回答，不知道网址是否像保存过的网站：不在这里新建登录（第六轮评审 L7）。 */
+  checkFailed: boolean;
   /** v4：最近使用的登录（当前网站没有登录、且这次解锁后允许过搜索时才有）。 */
   recent: Candidate[];
   origin: string;
@@ -160,6 +164,7 @@ const view: View = {
   page: "list",
   candidates: [],
   lookalike: null,
+  checkFailed: false,
   recent: [],
   origin: "",
   query: "",
@@ -685,6 +690,9 @@ function links(): HTMLElement {
       // 网址像一个保存过的网站：不在这里把它存成新条目
       create.disabled = true;
       create.title = t("这个网址像 {}，请先核对地址栏", String(view.lookalike.saved));
+    } else if (view.checkFailed) {
+      create.disabled = true;
+      create.title = t("暂时无法核对这个网址，请稍后重试");
     }
     bar.append(create);
   }
@@ -1214,6 +1222,7 @@ async function loadCandidates(): Promise<void> {
   const r = await ask({ type: "candidates" });
   view.candidates = r.candidates ?? [];
   view.lookalike = r.lookalike ?? null;
+  view.checkFailed = view.version >= 4 && Boolean(r.error);
   view.origin = r.origin ?? "";
   if (r.error) setNote("warning", ERRORS[r.error] ?? r.error);
   view.selected = Math.min(view.selected, Math.max(0, view.candidates.length - 1));
