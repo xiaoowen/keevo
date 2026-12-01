@@ -85,6 +85,7 @@ flowchart TD
 | 公钥加密（共享，后续） | HPKE（RFC 9180）+ X-Wing 混合 KEM（X25519 + ML-KEM-768，IETF 草案） | — |
 | 哈希 | SHA-256 | 统一使用一种哈希，减少原语种类 |
 | 本地 IPC、局域网配对 | `Noise_XX/IK_25519_ChaChaPoly_SHA256` | — |
+| SSH Agent 签名 | Ed25519；ECDSA P-256（RFC 6979）；RSA PKCS#1 v1.5（`rsa-sha2-256/512`，盲化） | RSA 2048–8192 位；不提供 SHA-1 签名，也不做 RSA 解密（`spec/ssh-agent.md` §3） |
 | 随机数 | 操作系统 CSPRNG（`getrandom`） | — |
 | TOTP | HMAC-SHA-1/256/512（RFC 6238） | — |
 | 生物识别包裹 | Secure Enclave P-256 ECDH（CryptoKit，密钥以 blob 存成文件）+ HKDF-SHA256 + XChaCha20-Poly1305（核心层，`spec/crypto.md` §8.7） | 访问控制 `privateKeyUsage` + `biometryCurrentSet` |

@@ -56,7 +56,7 @@
   - 登录与 TOTP 填充；保存与更新；注册页生成密码。
   - 最小权限模式。
 - **开发者能力**：
-  - SSH Agent（Ed25519 / RSA / ECDSA、授权策略、`~/.ssh/config` 助手）。RSA 与 ECDSA 等所需的密码学库通过供应链审计后加入（§3.6）。
+  - SSH Agent（Ed25519 / RSA / ECDSA、授权策略、`~/.ssh/config` 助手）。ECDSA P-256 与 RSA 于 2026-12-01 加入（§3.6、§8.2 第 1 项）。
   - Git 签名配置。
   - CLI（`read` / `run` / `inject` / `item` / `totp` / `generate` / `lock`）。
   - `keevo://` 引用；`.env` 导入导出。
@@ -149,7 +149,7 @@ Vault Service 推送 `locked` / `unlocked` 事件已于 2026-12-01 实现（§8.
 | ✅ | SSH Agent | `keevo-ssh`：OpenSSH 私钥与公钥格式、指纹、agent 消息、session-bind（Ed25519 主机密钥验证签名）；Ed25519 签名基于 curve25519-dalek，RFC 8032 已知答案。只提供开启了的 Ed25519 密钥，按密钥的策略（每次确认 / 每个会话一次 / 解锁期间自动）在原生界面确认并显示来源（应用、命令、启动者、目标主机）；转发的连接一律逐次确认并警告；拒绝 `ssh-add` 添加外部密钥；锁定时请应用解锁并等待 30 秒（只在程序坞提示，30 秒内最多一次）；"设置 → 开发者"列出最近使用（只在内存中）。互通测试由系统的 `ssh-add -L`、`ssh-keygen -Y sign/verify` 驱动 |
 | ✅ | SSH 密钥与配置助手 | 新建 SSH 密钥条目时生成 Ed25519 密钥（私钥不经过 FFI）；导入 OpenSSH 私钥（可以有口令保护）与 Ed25519 的 PKCS#8 PEM（见下）；条目详情中设置 Agent 策略；写入 `~/.ssh/config`（先显示改动、备份原文件）；配置 Git 提交签名（显示将运行的命令，`gpg.ssh.program` 为 `keevo-ssh-sign`） |
 | ✅ | 打包实测 | `scripts/package-macos.sh --verify`：应用包内的 `keevo` 通过 cdhash 校验并读取引用；同一份代码重新签名后被拒绝（退出码 3）；Agent 列出保险库中的密钥，`keevo-ssh-sign` 经 Agent 签名、`ssh-keygen -Y verify` 通过 |
-| ☐ | ECDSA P-256 与 RSA | 2026-11-19 评估：RustCrypto 的 `p256` 0.14 与常数时间的 `rsa` 0.10 已通过 `cargo deny`，但连同依赖共 34 个 crate 在 `cargo vet` 中没有可信审计。决定等供应链审计后再加入；目前导入这些私钥时说明原因 |
+| ✅ | ECDSA P-256 与 RSA | 2026-11-19 评估：RustCrypto 的 `p256` 0.14 与常数时间的 `rsa` 0.10 已通过 `cargo deny`，但连同依赖共 34 个 crate 在 `cargo vet` 中没有可信审计，决定暂缓。**2026-12-01 加入**：只开签名需要的功能后新增 20 个 crate，按作者的决定用 `cargo vet trust` 信任它们的发布者（`docs/governance.md` §4）；ECDSA P-256（RFC 6979）与 2048–8192 位的 RSA（`rsa-sha2-256/512`，盲化，不提供 SHA-1）。测试：RFC 6979 已知答案；RSA 与 Ed25519 的签名与 `ssh-keygen -Y sign` 逐字节相同；ECDSA 由 `ssh-keygen` 验证；Agent 经 `ssh-add -L`、`ssh-keygen -Y sign/verify` 的端到端测试。session-bind 也验证 ECDSA 与 RSA 主机密钥（ssh-agent 0.6） |
 | ✅ | 导入有口令保护的私钥与 PEM | 在 Keevo.app 中输入口令，解密 `bcrypt` + `aes*-ctr` 的 OpenSSH 私钥（口令不保存）；导入 Ed25519 的 PKCS#8 PEM。`aes256-gcm@openssh.com`、加密的 PEM 与不支持的算法说明原因并给出转换命令。新增 `aes`、`ctr`、`bcrypt-pbkdf` 等 7 个 crate（`cargo vet` 中登记为豁免）。测试数据由 `ssh-keygen` 与 `openssl` 生成 |
 | ✅ | `keevo run` 使用伪终端 | 遮蔽时，输出到终端的那一路改用伪终端：保留颜色与进度条，窗口大小跟随终端；输出被重定向时仍用管道 |
 
@@ -157,7 +157,7 @@ Vault Service 推送 `locked` / `unlocked` 事件已于 2026-12-01 实现（§8.
 
 **与设计稿的差距**：开发者条目详情中的 `keevo run` 示例代码框与"最近授权"一行已于 2026-12-01 补齐（§8.2 第 10 项）。
 
-**M1.4 收尾**：除 ECDSA 与 RSA（等供应链审计）外全部完成。
+**M1.4 收尾**：全部完成（ECDSA 与 RSA 于 2026-12-01 补上）。
 
 ### 3.7 M1.5 进度
 
@@ -286,7 +286,7 @@ M1.1–M1.5 的代码与自动化测试已完成；Alpha 验收（§3.8）的 24
 
 | # | 状态 | 事项 | 现状 | 安排 |
 |---|---|---|---|---|
-| 1 | ☐ | ECDSA P-256 与 RSA 的 SSH 密钥 | 只支持 Ed25519；34 个 crate 没有可信的供应链审计（§3.6） | 并入 M2 外部审计 |
+| 1 | ✅ | ECDSA P-256 与 RSA 的 SSH 密钥 | **已完成（2026-12-01）**：信任 RustCrypto 等 20 个 crate 的发布者（`cargo vet trust`，到期 2027-06-01，`docs/governance.md` §4）；导入 ECDSA P-256 与 2048–8192 位 RSA 的 OpenSSH 私钥（可以有口令），Agent 签名，session-bind 验证这两种主机密钥。RSA 与 ECDSA 的 PEM 说明转换方法；生成新密钥仍只生成 Ed25519 | 常数时间列入 M2 外部审计；信任到期前重新决定 |
 | 2 | ☐ | KeePass KDBX 4 导入 | 没有实现 | **暂不做（2026-12-01，作者决定）**；需要时再评估所需的 crate 与供应链审查 |
 | 3 | ✅ | 导出包含附件 | **已完成（2026-12-01）**：加密文件的第 2 版（`spec/export.md` 2.0 §6，草案）：清单之后是附件内容的各块，逐段认证；独立的 Python 实现生成测试向量。导出面板可选"包含附件"（默认开启），没有附件或不带附件时仍写第 1 版，旧版 Keevo 照常能读；明文 JSON 与 CSV 不含附件。导入时附件随条目在同一个事务中写入。目前在内存中处理，文件上限 512 MiB | 格式待外部评审后冻结（与第 11 项一起） |
 | 4 | ✅ | 推送 `locked` / `unlocked` 事件 | **已完成（2026-12-01）**：Keevo 锁定与解锁之后，Vault Service 向全部已建立的会话推送事件（加密与写入在同一把连接锁内，连接忙时由处理线程随后补发；ipc 2.5）。扩展收到 `unlocked` 即重新打开弹窗；每秒查询 `status` 保留为后备，供 0.1.0-alpha.3 及更早的 Keevo 使用。测试覆盖服务层（真实 socket）、FFI 与开发服务 | — |
@@ -300,8 +300,4 @@ M1.1–M1.5 的代码与自动化测试已完成；Alpha 验收（§3.8）的 24
 | 12 | ☐ | `secret-refs`、`cli`、`ssh-agent` 三份规范 | 仍是草案（0.1 / 0.3 / 0.5），此前没有评审过（ssh-agent 第五轮只看了 §4.1） | 与第 11 项一起做第六轮外部评审，评审说明见 `spec/REVIEW.md` §0（2026-12-01） |
 | 13 | ✅ | F2 验证项按 ADR-0003 改写 | **已完成（2026-12-01）**：按不绑定开发者团队的现状改写 `spec/ipc.md` §3.2 与 §7（升到 2.7）。host 以临时签名 + 固定 cdhash 分发，没有「正式签名的 host」这种另行验证的配置；合法链路由打包实测（`packaged.mjs`）覆盖，fork→exec 的绕过已用 `/bin/sleep` 复现，父进程校验仍只作纵深防御（按站点授权兑底）。能绑定创建者身份的 OS 机制移到 M2 调研 | — |
 
-**待决定**：
-
-| 事项 | 影响 |
-|---|---|
-| ECDSA P-256 与 RSA | 34 个 crate 的供应链审计（§3.6）；审计前继续只支持 Ed25519 |
+**待决定**：目前没有（KeePass KDBX 4 导入暂不做、导出带附件、F2 验证项的改写都已决定，见 §8.2）。

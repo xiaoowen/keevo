@@ -12,7 +12,7 @@
 
 这一轮评审尚未冻结的协议与格式，目标是判断能否冻结。评审通过、处理完发现后，它们并入[冻结清单](README.md)。
 
-- **此前没有评审过**：浏览器协议 v2–v4（M1.3 起陆续加入，前四轮只覆盖 v1）、[secret-refs.md](secret-refs.md)、[cli.md](cli.md)、[ssh-agent.md](ssh-agent.md)（第五轮只看了 §4.1 策略的存放）。导出文件第 2 版是 2026-12-01 新增的。
+- **此前没有评审过**：浏览器协议 v2–v4（M1.3 起陆续加入，前四轮只覆盖 v1）、[secret-refs.md](secret-refs.md)、[cli.md](cli.md)、[ssh-agent.md](ssh-agent.md)（第五轮只看了 §4.1 策略的存放）。导出文件第 2 版与 SSH Agent 的 ECDSA、RSA 是 2026-12-01 新增的。
 - **没有预审**：这一轮没有先用 Claude 子代理预审，请按当前版本直接评审。
 - **评审提交**：以作者交给你的提交为准，开始前用 `git rev-parse HEAD` 确认，并写进报告。
 - §1–§7 的背景、威胁模型、严重程度与反馈方式仍然适用；§4、§5 是 1.0 冻结时的内容，已知问题以 [docs/roadmap.md](../docs/roadmap.md) 与本节的"不必报告"为准。
@@ -26,7 +26,7 @@
 | 导出文件第 2 版（带附件） | [export.md](export.md) §6 | `crates/keevo-crypto/src/export.rs`（`seal_export_v2`、`split_v2`、`open_export_v2`）、`crates/keevo-core/src/export.rs`、`import/keevo.rs`（`take_attachment`）、`vault.rs` 的 `import_items`；独立实现 `spec/reference/generate_vectors.py` 与向量 `spec/test-vectors/export-v2.json`；模糊测试 `export_open` | **必读** |
 | 密钥引用 | [secret-refs.md](secret-refs.md) 0.1 | `crates/keevo-core/src/secret_ref.rs`；模糊测试 `secret_ref_parse` | **必读** |
 | 命令行协议与会话授权 | [cli.md](cli.md) 0.3 | `crates/keevo-ipc/src/cli.rs`、`crates/keevo-service/src/cli.rs`、`origin.rs`、`developer.rs`；`crates/keevo-cli/src`（`run.rs`、`mask.rs`）；测试 `crates/keevo-cli/tests/cli.rs`、`crates/keevo-service/tests/developer.rs` | **必读** |
-| SSH Agent | [ssh-agent.md](ssh-agent.md) 0.5 | `crates/keevo-ssh/src`（`wire.rs`、`agent.rs`、`key.rs`）、`crates/keevo-service/src/agent.rs`、`crates/keevo-core/src/vault.rs`（策略）；模糊测试 `ssh_agent_request`、`ssh_private_key_parse` | **必读** |
+| SSH Agent | [ssh-agent.md](ssh-agent.md) 0.6 | `crates/keevo-ssh/src`（`wire.rs` 的 mpint、`agent.rs`、`key.rs`）、`crates/keevo-crypto/src/ecdsa_p256.rs`、`rsa_sign.rs`、`crates/keevo-service/src/agent.rs`、`crates/keevo-core/src/vault.rs`（策略）；测试 `crates/keevo-ssh/tests/openssh.rs`（与 `ssh-keygen` 的互通与逐字节比对）、`crates/keevo-service/tests/developer.rs`；模糊测试 `ssh_agent_request`、`ssh_private_key_parse` | **必读** |
 | 扩展一侧的约定 | ipc.md §5.5–§5.7 的"扩展的约定"、[docs/security.md](../docs/security.md) §12 | `apps/browser-extension/src`（`background.ts`、`content.ts`、`menu.ts`、`shared.ts`、`popup.ts`）；`apps/browser-extension/test/browser.mjs`、`corpus.mjs` | 推荐 |
 
 **这一轮最希望你回答的问题**（成立 / 不成立 / 有条件成立，并说明理由）：
@@ -68,12 +68,14 @@
 - **SA2 转发与 session-bind**：Ed25519 主机密钥验证签名；其他算法记为"未验证"，只用于显示；一个连接上收到 `is_forwarding` 为真的绑定之后逐次确认。不发送 session-bind 的客户端（旧版 OpenSSH 或其他实现）会怎样？转发能否不被识别，从而按 `session` 或 `unlocked` 策略静默签名？
 - **SA3 来源会话**：没有终端时，SSH 的会话是"最近的应用祖先"，CLI 是父进程（cli.md §5，实现中有意不同）。同一个应用（例如编辑器）下的所有后台进程因此共用一次确认。这个差异是否合理？
 - **SA4 策略**：`unlocked` 在解锁期间对任何同用户进程自动签名，只记录与提示。界面与文档对它的风险说明是否足够？第五轮 L4、C5、M3 对策略存放的修复是否到位？
-- **SA5 私钥导入**：bcrypt 轮数上限 1024、校验数、PKCS#8 v2 公钥一致、算法取自公钥而不先要口令。恶意的私钥文件能否造成过量计算，或让 Keevo 接受错误的密钥？
+- **SA5 私钥导入**：bcrypt 轮数上限 1024、校验数、PKCS#8 v2 公钥一致、算法与 RSA 的位数取自公钥而不先要口令。恶意的私钥文件能否造成过量计算，或让 Keevo 接受错误的密钥？
+- **SA6 ECDSA P-256 与 RSA**（2026-12-01 加入，ssh-agent.md 0.6 §3）：ECDSA 用 RFC 6979 的确定性 k；RSA 是 PKCS#1 v1.5，私钥运算盲化，按 `flags` 选择 `rsa-sha2-256` / `rsa-sha2-512`、不提供 SHA-1，模数 2048–8192 位；导入时核对私钥与公钥一致（ECDSA 的点、RSA 的 `n = p·q` 与 `iqmp`），RSA 与 ECDSA 的 PEM 只说明转换方法。mpint 的解析（拒绝负数、接受开头多余的零）与写出是否正确？有没有让 Agent 用错误的密钥或算法签名、或签名泄露私钥的路径？session-bind 新增的 ECDSA 与 RSA 主机密钥验证（RSA 主机密钥接受 1024 位起）是否合适？
+  - **供应链**：这两种算法依赖 RustCrypto 的 20 个 crate，作者决定用 `cargo vet trust` 信任它们的发布者而不是逐个审计（`docs/governance.md` §4、`supply-chain/audits.toml`）。欢迎评价这个决定与它的代价；常数时间依赖上游，不必在本轮证明。
 
 **冻结判断**：请对上表的每个对象给出"可以冻结 / 修改后可以冻结 / 暂不冻结"，并列出冻结前必须修改的条文（格式同第五轮报告 §1）。
 
 **不必报告**：
-- ECDSA 与 RSA 尚未支持（等供应链审计）；KeePass KDBX 4 导入暂不做。
+- KeePass KDBX 4 导入暂不做；生成新的 SSH 密钥只生成 Ed25519；ECDSA P-384 / P-521、DSA 与安全密钥（`sk-*`）不支持。
 - 父进程校验可被 fork→exec 绕过（ipc.md §3.2，已降为纵深防御）；CLI 不校验服务（cli.md §2）；冒充 Vault Service 的同用户进程（ipc.md §6 残余风险）。
 - 输出遮蔽不是安全边界（cli.md §7）。
 - 导出与导入在内存中处理、文件上限 512 MiB（export.md §6.4）。但如果能造成远超文件大小三倍的内存，请报告。
