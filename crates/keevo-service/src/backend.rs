@@ -2,10 +2,13 @@ use std::cell::RefCell;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use keevo_core::{FieldKind, Id128, ItemType, Purpose, RecordKey, RecordValue, Vault, url_match};
-use keevo_ipc::message::{Candidate, FillData};
+use keevo_ipc::message::{Candidate, FillData, Lookalike, LookalikeKind};
 use keevo_ipc::service::VaultBackend;
 
 /// 把 IPC 状态机的后端接口接到保险库上。只有登录条目、且不在回收站中的条目才会参与匹配。
+///
+/// 匹配的条目按最近使用排序（最近的在前，没有用过的保持原来的顺序）；排序用的使用记录要先由调用方读入
+/// （`Vault::load_usage`），没有读入时不排序。
 ///
 /// 后端只借用保险库（不可变），取用了凭据的条目先记在这里；调用方在借用结束后用 [`record_uses`] 写入使用记录
 /// （列表排序的"使用频率""最近使用"）。
@@ -45,6 +48,19 @@ pub(crate) fn record_uses(vault: &mut Vault, items: &[Id128]) {
     }
 }
 
+/// 网址中的主机（小写，不含用户信息与端口）；保存的网址可以不带协议。
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if authority.starts_with('[') {
+        authority
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
 pub(crate) fn parse_id(hex: &str) -> Option<Id128> {
     if hex.len() != 32 {
         return None;
@@ -69,7 +85,7 @@ impl VaultBackend for CoreBackend<'_> {
         let Ok(items) = self.vault.items() else {
             return Vec::new();
         };
-        items
+        let mut hits: Vec<(Option<u64>, Candidate)> = items
             .into_iter()
             .filter(|i| i.overview.item_type == ItemType::Login && i.overview.trashed_at.is_none())
             .filter(|i| {
@@ -78,12 +94,61 @@ impl VaultBackend for CoreBackend<'_> {
                     .iter()
                     .any(|saved| url_match::matches(saved, url))
             })
-            .map(|i| Candidate {
-                item_id: i.id.to_hex(),
-                title: i.overview.title,
-                subtitle: i.overview.subtitle,
+            .map(|i| {
+                (
+                    self.vault.last_used_ms(i.id),
+                    Candidate::new(i.id.to_hex(), i.overview.title, i.overview.subtitle),
+                )
             })
-            .collect()
+            .collect();
+        // 稳定排序：最近使用的在前，没有用过的排在后面并保持原来的顺序
+        hits.sort_by_key(|(used, _)| std::cmp::Reverse(*used));
+        let mut out: Vec<Candidate> = Vec::with_capacity(hits.len());
+        for (i, (used, mut c)) in hits.into_iter().enumerate() {
+            if i == 0 && used.is_some() {
+                c.last_used = Some(true);
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    fn lookalike(&self, url: &str) -> Option<Lookalike> {
+        let host = host_of(url)?;
+        let items = self.vault.items().ok()?;
+        let saved: Vec<String> = items
+            .iter()
+            .filter(|i| i.overview.item_type == ItemType::Login && i.overview.trashed_at.is_none())
+            .flat_map(|i| i.overview.urls.iter())
+            .filter_map(|u| host_of(u))
+            .collect();
+        let found = keevo_site::lookalike(&host, saved.iter().map(String::as_str))?;
+        Some(Lookalike {
+            saved: found.saved,
+            site: found.site,
+            kind: match found.kind {
+                keevo_site::LookalikeKind::Embedded => LookalikeKind::Embedded,
+                keevo_site::LookalikeKind::Similar => LookalikeKind::Similar,
+            },
+        })
+    }
+
+    fn recent(&self) -> Vec<Candidate> {
+        let Ok(items) = self.vault.items() else {
+            return Vec::new();
+        };
+        let mut used: Vec<(u64, Candidate)> = items
+            .into_iter()
+            .filter(|i| i.overview.item_type == ItemType::Login && i.overview.trashed_at.is_none())
+            .filter_map(|i| {
+                Some((
+                    self.vault.last_used_ms(i.id)?,
+                    Candidate::new(i.id.to_hex(), i.overview.title, i.overview.subtitle),
+                ))
+            })
+            .collect();
+        used.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        used.into_iter().map(|(_, c)| c).collect()
     }
 
     fn item_matches(&self, item_id: &str, url: &str) -> Option<bool> {
@@ -131,11 +196,7 @@ impl VaultBackend for CoreBackend<'_> {
                 };
                 Some((
                     rank,
-                    Candidate {
-                        item_id: i.id.to_hex(),
-                        title: i.overview.title,
-                        subtitle: i.overview.subtitle,
-                    },
+                    Candidate::new(i.id.to_hex(), i.overview.title, i.overview.subtitle),
                 ))
             })
             .collect();

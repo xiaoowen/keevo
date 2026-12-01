@@ -7,10 +7,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::IpcError;
 
 /// 最新的协议版本：扩展默认按它发起，服务不支持时逐级退回（§5.5）。
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// 支持的协议版本。v2 = v1 的全部内容 + `save` 与 `update`（§5.5）；v3 = v2 + `search`、`open`、`unlock`，
-/// `status` 的结果多一个 `touch_id`（§5.6）。
-pub const SUPPORTED_VERSIONS: [u32; 3] = [1, 2, 3];
+/// `status` 的结果多一个 `touch_id`（§5.6）；v4 = v3 + `recent`，`candidates` 的结果可以带 `last_used` 与
+/// `lookalike`（§5.7）。
+pub const SUPPORTED_VERSIONS: [u32; 4] = [1, 2, 3, 4];
 
 /// 是否支持这个协议版本。
 #[must_use]
@@ -237,6 +238,9 @@ pub enum Call {
     },
     /// v3：请 Keevo.app 解锁（显示锁屏，可以用 Touch ID 时直接请求验证）（§5.6）。不等待解锁完成。
     Unlock,
+    /// v4：最近使用的登录条目的概要（§5.7）。只在这次解锁后用户已经允许过 `search` 时回答，否则返回
+    /// `not_authorized`；从不为它请用户确认。
+    Recent,
 }
 
 impl Call {
@@ -247,6 +251,7 @@ impl Call {
             Self::Status | Self::Candidates { .. } | Self::Fill { .. } => 1,
             Self::Save { .. } | Self::Update { .. } => 2,
             Self::Search { .. } | Self::Open { .. } | Self::Unlock => 3,
+            Self::Recent => 4,
         }
     }
 }
@@ -261,6 +266,44 @@ pub struct Candidate {
     pub title: String,
     /// 副标题（通常是用户名）。
     pub subtitle: String,
+    /// v4：`candidates` 返回几个条目时，最近使用过的那一个带 `true`（§5.7）。其他情形没有这个字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<bool>,
+}
+
+impl Candidate {
+    /// 一个条目的概要。
+    #[must_use]
+    pub const fn new(item_id: String, title: String, subtitle: String) -> Self {
+        Self {
+            item_id,
+            title,
+            subtitle,
+            last_used: None,
+        }
+    }
+}
+
+/// v4：当前网站不匹配任何条目，但网址像一个保存过的网站（§5.7）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lookalike {
+    /// 保存过的那个网站的可注册域名。
+    pub saved: String,
+    /// 当前网站的可注册域名。
+    pub site: String,
+    /// 相似的方式。
+    pub kind: LookalikeKind,
+}
+
+/// 相似的方式（§5.7）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LookalikeKind {
+    /// 保存的域名出现在当前主机的子域名里。
+    Embedded,
+    /// 形近，或只差一处。
+    Similar,
 }
 
 /// 填充所需的凭据。
@@ -305,10 +348,13 @@ pub enum CallResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         touch_id: Option<bool>,
     },
-    /// `candidates` 与 v3 `search` 的结果。
+    /// `candidates`、v3 `search` 与 v4 `recent` 的结果。
     Candidates {
         /// 匹配的条目。
         items: Vec<Candidate>,
+        /// v4：`candidates` 没有匹配的条目、而网址像一个保存过的网站时给出（§5.7）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lookalike: Option<Lookalike>,
     },
     /// `fill` 的结果。
     Fill(FillData),

@@ -977,6 +977,7 @@ dependencies = [
  "keevo-crypto",
  "keevo-ipc",
  "keevo-macos",
+ "keevo-site",
  "keevo-ssh",
  "serde",
  "serde_json",

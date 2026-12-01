@@ -242,7 +242,7 @@ fn pair_then_fill_through_real_native_host_and_socket() {
         },
     );
     let ServerMessage::Ok {
-        result: CallResult::Candidates { items },
+        result: CallResult::Candidates { items, .. },
         ..
     } = c
     else {
@@ -281,7 +281,7 @@ fn pair_then_fill_through_real_native_host_and_socket() {
     ] {
         let c = browser.call(&mut client, Call::Candidates { url: url.into() });
         assert!(
-            matches!(&c, ServerMessage::Ok { result: CallResult::Candidates { items }, .. } if items.is_empty()),
+            matches!(&c, ServerMessage::Ok { result: CallResult::Candidates { items, .. }, .. } if items.is_empty()),
             "{url}"
         );
         let f = browser.call(
@@ -301,7 +301,7 @@ fn pair_then_fill_through_real_native_host_and_socket() {
         },
     );
     assert!(
-        matches!(&local, ServerMessage::Ok { result: CallResult::Candidates { items }, .. } if items.len() == 1)
+        matches!(&local, ServerMessage::Ok { result: CallResult::Candidates { items, .. }, .. } if items.len() == 1)
     );
     let other_port = browser.call(
         &mut client,
@@ -310,7 +310,7 @@ fn pair_then_fill_through_real_native_host_and_socket() {
         },
     );
     assert!(
-        matches!(&other_port, ServerMessage::Ok { result: CallResult::Candidates { items }, .. } if items.is_empty())
+        matches!(&other_port, ServerMessage::Ok { result: CallResult::Candidates { items, .. }, .. } if items.is_empty())
     );
 
     // ---- 锁定后只回答 status

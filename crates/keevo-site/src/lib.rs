@@ -13,6 +13,10 @@
 //! 更新列表：从 <https://publicsuffix.org/list/public_suffix_list.dat> 下载，原样替换 `src/public_suffix_list.dat`。
 //! `build.rs` 在编译时去掉其中的注释，只嵌入规则。
 
+mod lookalike;
+
+pub use lookalike::{Lookalike, LookalikeKind, lookalike};
+
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::sync::OnceLock;

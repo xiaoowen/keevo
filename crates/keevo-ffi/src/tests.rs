@@ -1115,7 +1115,7 @@ fn browser_service_pairs_lists_and_revokes() {
     // 协议 v3（§5.6）：搜索全部条目第一次需要允许，之后直接返回；open 转给 Keevo.app，条目已核对存在
     let titles = |m: &keevo_ipc::message::ServerMessage| match m {
         keevo_ipc::message::ServerMessage::Ok {
-            result: keevo_ipc::message::CallResult::Candidates { items },
+            result: keevo_ipc::message::CallResult::Candidates { items, .. },
             ..
         } => items.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
         other => panic!("{other:?}"),

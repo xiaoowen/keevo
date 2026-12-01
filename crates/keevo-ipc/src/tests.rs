@@ -36,15 +36,43 @@ impl VaultBackend for Backend {
         self.locked.get()
     }
     fn candidates(&self, url: &str) -> Vec<Candidate> {
-        if Self::host(url) == "github.com" {
-            vec![Candidate {
-                item_id: "gh".into(),
-                title: "GitHub".into(),
-                subtitle: "octocat".into(),
-            }]
-        } else {
-            Vec::new()
+        match Self::host(url) {
+            "github.com" => vec![Candidate::new(
+                "gh".into(),
+                "GitHub".into(),
+                "octocat".into(),
+            )],
+            // 两个账户的网站：后端把最近使用的排在前面并标记
+            "gitlab.com" => vec![
+                Candidate {
+                    last_used: Some(true),
+                    ..Candidate::new("gl2".into(), "GitLab（工作）".into(), "work".into())
+                },
+                Candidate::new("gl".into(), "GitLab".into(), "me@example.com".into()),
+            ],
+            // 后端给一个条目也标了记号：协议层去掉
+            "solo.example" => vec![Candidate {
+                last_used: Some(true),
+                ..Candidate::new("solo".into(), "Solo".into(), "me".into())
+            }],
+            _ => Vec::new(),
         }
+    }
+    fn lookalike(&self, url: &str) -> Option<crate::message::Lookalike> {
+        (Self::host(url) == "glthub.com").then(|| crate::message::Lookalike {
+            saved: "github.com".into(),
+            site: "glthub.com".into(),
+            kind: crate::message::LookalikeKind::Similar,
+        })
+    }
+    fn recent(&self) -> Vec<Candidate> {
+        // 多于上限，并且带着不该出现的记号
+        (0..8)
+            .map(|i| Candidate {
+                last_used: Some(true),
+                ..Candidate::new(format!("r{i}"), format!("最近 {i}"), "u".into())
+            })
+            .collect()
     }
     fn item_matches(&self, item_id: &str, url: &str) -> Option<bool> {
         (item_id == "gh").then(|| Self::host(url) == "github.com")
@@ -79,11 +107,8 @@ impl VaultBackend for Backend {
 
 impl Backend {
     fn items() -> Vec<Candidate> {
-        let c = |id: &str, title: &str, sub: &str| Candidate {
-            item_id: id.into(),
-            title: title.into(),
-            subtitle: sub.into(),
-        };
+        let c =
+            |id: &str, title: &str, sub: &str| Candidate::new(id.into(), title.into(), sub.into());
         vec![
             c("gh", "GitHub", "octocat"),
             c("gl", "GitLab", "me@example.com"),
@@ -270,7 +295,7 @@ fn pairing_then_requests_with_minimal_disclosure() {
         },
     );
     let ServerMessage::Ok {
-        result: CallResult::Candidates { items },
+        result: CallResult::Candidates { items, .. },
         ..
     } = c
     else {
@@ -925,11 +950,7 @@ fn review4_j4_responses_are_bounded() {
         }
         fn candidates(&self, _: &str) -> Vec<Candidate> {
             (0..50)
-                .map(|i| Candidate {
-                    item_id: format!("i{i}"),
-                    title: "长".repeat(5000),
-                    subtitle: "s".into(),
-                })
+                .map(|i| Candidate::new(format!("i{i}"), "长".repeat(5000), "s".into()))
                 .collect()
         }
         fn item_matches(&self, _: &str, _: &str) -> Option<bool> {
@@ -970,7 +991,7 @@ fn review4_j4_responses_are_bounded() {
         },
     );
     let ServerMessage::Ok {
-        result: CallResult::Candidates { items },
+        result: CallResult::Candidates { items, .. },
         ..
     } = c
     else {
@@ -1247,7 +1268,7 @@ fn v2_negotiation_and_downgrade_protection() {
 
     // 不支持的版本
     let mut conn = ServiceConnection::new(svc.key.clone());
-    let hello = br#"{"v":4,"client":"native-host","extension_origin":"chrome-extension://abcdefghijklmnopabcdefghijklmnop/","browser":"x"}"#;
+    let hello = br#"{"v":5,"client":"native-host","extension_origin":"chrome-extension://abcdefghijklmnopabcdefghijklmnop/","browser":"x"}"#;
     let d = collect(conn.on_frame(hello, &mut *svc.store.borrow_mut(), &svc.backend));
     assert!(d.closed);
     assert_eq!(
@@ -1257,7 +1278,7 @@ fn v2_negotiation_and_downgrade_protection() {
 
     // 降级：扩展按最新版本，服务看到 v1
     let mut v2 = ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "v3");
-    assert_eq!(v2.version(), 3);
+    assert_eq!(v2.version(), crate::message::PROTOCOL_VERSION);
     let mut conn = svc.connect_v(ORIGIN, 1);
     let d = deliver(&svc, &mut conn, &v2.start_pairing().unwrap());
     assert!(
@@ -1266,7 +1287,7 @@ fn v2_negotiation_and_downgrade_protection() {
     );
     assert!(
         ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "x")
-            .with_version(4)
+            .with_version(5)
             .is_err()
     );
 }
@@ -1547,7 +1568,7 @@ fn v3_search_requires_permission_per_unlock() {
     };
     let titles = |m: &ServerMessage| match m {
         ServerMessage::Ok {
-            result: CallResult::Candidates { items },
+            result: CallResult::Candidates { items, .. },
             ..
         } => items.iter().map(|c| c.title.clone()).collect::<Vec<_>>(),
         other => panic!("{other:?}"),
@@ -1717,4 +1738,141 @@ fn v3_open_and_unlock() {
     ] {
         assert!(v2.request(c).is_err());
     }
+}
+
+/// v4（§5.7）：`candidates` 的 `last_used` 与 `lookalike`，以及 `recent`。更早版本的会话里这些都不出现。
+#[test]
+fn v4_last_used_lookalike_and_recent() {
+    let mut svc = Service::new();
+    let (mut client, service_public, mut conn) = pair(&mut svc, true);
+    let candidates = |url: &str| Call::Candidates { url: url.into() };
+    let result = |m: ServerMessage| match m {
+        ServerMessage::Ok {
+            result: CallResult::Candidates { items, lookalike },
+            ..
+        } => (items, lookalike),
+        other => panic!("{other:?}"),
+    };
+    let marks = |items: &[Candidate]| items.iter().map(|c| c.last_used).collect::<Vec<_>>();
+
+    // 几个条目：最近使用的带记号；只有一个时不带
+    let (items, lookalike) = result(call(
+        &svc,
+        &mut conn,
+        &mut client,
+        candidates("https://gitlab.com/users/sign_in"),
+    ));
+    assert_eq!(marks(&items), [Some(true), None]);
+    assert_eq!(lookalike, None);
+    let (items, _) = result(call(
+        &svc,
+        &mut conn,
+        &mut client,
+        candidates("https://solo.example/"),
+    ));
+    assert_eq!(marks(&items), [None]);
+
+    // 没有匹配、网址像保存过的网站：带 lookalike；不像时没有
+    let (items, lookalike) = result(call(
+        &svc,
+        &mut conn,
+        &mut client,
+        candidates("https://glthub.com/login"),
+    ));
+    assert!(items.is_empty());
+    assert_eq!(
+        lookalike,
+        Some(crate::message::Lookalike {
+            saved: "github.com".into(),
+            site: "glthub.com".into(),
+            kind: crate::message::LookalikeKind::Similar,
+        })
+    );
+    assert_eq!(
+        result(call(
+            &svc,
+            &mut conn,
+            &mut client,
+            candidates("https://unrelated.example/")
+        )),
+        (Vec::new(), None)
+    );
+    // 线上写法：没有 lookalike 时不出现这个键，条目没有记号时不出现 last_used
+    let wire = serde_json::to_string(&CallResult::Candidates {
+        items: vec![Candidate::new("a".into(), "A".into(), "u".into())],
+        lookalike: None,
+    })
+    .unwrap();
+    assert_eq!(
+        wire,
+        r#"{"items":[{"item_id":"a","title":"A","subtitle":"u"}]}"#
+    );
+
+    // recent：没有允许过搜索时拒绝，也不请用户确认
+    let (_, frame) = client.request(Call::Recent).unwrap();
+    let d = deliver(&svc, &mut conn, &frame);
+    assert!(d.search.is_none());
+    assert_eq!(
+        error_code(&reply_of(&mut client, &d)),
+        Some(ErrorCode::NotAuthorized)
+    );
+    // 允许搜索之后回答：最多 5 个，不带记号
+    let (_, frame) = client
+        .request(Call::Search {
+            query: "git".into(),
+            ask: true,
+        })
+        .unwrap();
+    assert!(deliver(&svc, &mut conn, &frame).search.is_some());
+    let d = collect(conn.resolve_search(true, &mut *svc.store.borrow_mut(), &svc.backend));
+    reply_of(&mut client, &d);
+    let (items, lookalike) = result(call(&svc, &mut conn, &mut client, Call::Recent));
+    assert_eq!(
+        items.iter().map(|c| c.item_id.as_str()).collect::<Vec<_>>(),
+        ["r0", "r1", "r2", "r3", "r4"]
+    );
+    assert_eq!(marks(&items), [None; 5]);
+    assert_eq!(lookalike, None);
+    // 锁定时返回 locked；再次解锁后需要重新允许搜索
+    svc.backend.locked.set(true);
+    assert_eq!(
+        error_code(&call(&svc, &mut conn, &mut client, Call::Recent)),
+        Some(ErrorCode::Locked)
+    );
+    svc.backend.locked.set(false);
+    svc.backend.relock();
+    assert_eq!(
+        error_code(&call(&svc, &mut conn, &mut client, Call::Recent)),
+        Some(ErrorCode::NotAuthorized)
+    );
+
+    // v3 会话：没有 last_used 与 lookalike，客户端不发送 recent
+    let key = StaticKeypair::from_private(client.export_private_key());
+    let mut v3 = ExtensionClient::new(key, ORIGIN, "x")
+        .with_version(3)
+        .unwrap();
+    let mut conn = svc.connect_v(ORIGIN, 3);
+    let d = deliver(
+        &svc,
+        &mut conn,
+        &v3.start_session(&service_public.unwrap()).unwrap(),
+    );
+    v3.on_frame(&d.to_client[0]).unwrap();
+    let (items, _) = result(call(
+        &svc,
+        &mut conn,
+        &mut v3,
+        candidates("https://gitlab.com/"),
+    ));
+    assert_eq!(marks(&items), [None, None]);
+    assert_eq!(
+        result(call(
+            &svc,
+            &mut conn,
+            &mut v3,
+            candidates("https://glthub.com/")
+        )),
+        (Vec::new(), None)
+    );
+    assert!(v3.request(Call::Recent).is_err());
 }

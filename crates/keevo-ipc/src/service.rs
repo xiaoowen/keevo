@@ -29,6 +29,8 @@ pub const SEARCH_AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_SEARCH_QUERY_CHARS: usize = 128;
 /// v3 `search` 最多返回的条目数（§5.6）。
 pub const MAX_SEARCH_RESULTS: usize = 30;
+/// v4 `recent` 最多返回的条目数（§5.7）。
+pub const MAX_RECENT: usize = 5;
 /// 每小时最多开始的配对次数（§4.2）。
 pub const MAX_PAIRING_STARTS_PER_HOUR: usize = 10;
 
@@ -294,6 +296,15 @@ pub trait VaultBackend {
     /// v3：现在能否用 Touch ID 解锁（`status` 的 `touch_id`）。
     fn touch_id(&self) -> bool {
         false
+    }
+    /// v4：`url` 不匹配任何条目时，它是否像一个保存过的网站（§5.7）。
+    fn lookalike(&self, url: &str) -> Option<crate::message::Lookalike> {
+        let _ = url;
+        None
+    }
+    /// v4：最近使用的登录条目的概要，最近的在前（§5.7）。
+    fn recent(&self) -> Vec<crate::message::Candidate> {
+        Vec::new()
     }
 }
 
@@ -940,6 +951,22 @@ impl ServiceConnection {
                             }
                         }
                     }
+                    Call::Recent if !backend.is_locked() => {
+                        // 与搜索同一个允许：这次解锁后允许过才回答，从不为它另外询问（§5.7）
+                        let allowed = backend
+                            .unlock_epoch()
+                            .is_some_and(|e| store.search_allowed(&record.extension_public, e));
+                        if allowed {
+                            recent_reply(request.id, backend)
+                        } else {
+                            ServerMessage::Err {
+                                id: request.id,
+                                error: ErrorBody {
+                                    code: ErrorCode::NotAuthorized,
+                                },
+                            }
+                        }
+                    }
                     Call::Open { item_id } => {
                         let missing = item_id.as_ref().is_some_and(|id| {
                             !backend.is_locked() && backend.describe(id).is_none()
@@ -1231,7 +1258,53 @@ fn search_reply(id: u32, query: &str, backend: &dyn VaultBackend) -> ServerMessa
     ServerMessage::Ok {
         id,
         result: CallResult::Candidates {
-            items: bounded(backend.search(query), MAX_SEARCH_RESULTS),
+            items: plain(bounded(backend.search(query), MAX_SEARCH_RESULTS)),
+            lookalike: None,
+        },
+    }
+}
+
+/// 去掉 `last_used`：它只出现在 v4 的 `candidates` 结果中（§5.7）。
+fn plain(items: Vec<crate::message::Candidate>) -> Vec<crate::message::Candidate> {
+    items
+        .into_iter()
+        .map(|c| crate::message::Candidate {
+            last_used: None,
+            ..c
+        })
+        .collect()
+}
+
+/// `candidates` 的结果。v4 起，几个条目中最近使用的那个带 `last_used`；没有条目时带 `lookalike`（§5.7）。
+/// 更早的版本消息集合是封闭的，两者都不带。
+fn candidates_reply(id: u32, url: &str, version: u32, backend: &dyn VaultBackend) -> ServerMessage {
+    // 有界返回：最多 20 个，标题与副标题截短，只用于显示（§5.2）
+    let items = bounded(backend.candidates(url), MAX_CANDIDATES);
+    let (items, lookalike) = if version >= 4 {
+        let lookalike = if items.is_empty() {
+            backend.lookalike(url)
+        } else {
+            None
+        };
+        // 只有一个条目时不标记
+        let items = if items.len() > 1 { items } else { plain(items) };
+        (items, lookalike)
+    } else {
+        (plain(items), None)
+    };
+    ServerMessage::Ok {
+        id,
+        result: CallResult::Candidates { items, lookalike },
+    }
+}
+
+/// v4 `recent` 的结果（§5.7）。
+fn recent_reply(id: u32, backend: &dyn VaultBackend) -> ServerMessage {
+    ServerMessage::Ok {
+        id,
+        result: CallResult::Candidates {
+            items: plain(bounded(backend.recent(), MAX_RECENT)),
+            lookalike: None,
         },
     }
 }
@@ -1322,7 +1395,8 @@ fn prepare_write(
         | Call::Fill { .. }
         | Call::Search { .. }
         | Call::Open { .. }
-        | Call::Unlock => Err(ErrorCode::BadRequest),
+        | Call::Unlock
+        | Call::Recent => Err(ErrorCode::BadRequest),
     }
 }
 
@@ -1397,21 +1471,16 @@ fn handle(request: &Request, version: u32, backend: &dyn VaultBackend) -> Server
     }
     match &request.call {
         Call::Status => status_reply(id, version, backend),
-        // 有界返回：最多 20 个，标题与副标题截短，只用于显示（§5.2）
-        Call::Candidates { url } => ServerMessage::Ok {
-            id,
-            result: CallResult::Candidates {
-                items: bounded(backend.candidates(url), MAX_CANDIDATES),
-            },
-        },
-        // fill 一律经由 gated_fill（按站点授权与频率限制），写操作一律经由 prepare_write，v3 的三个方法在会话分派中处理；
-        // 走到这里说明调用方绕过了它们，拒绝
+        Call::Candidates { url } => candidates_reply(id, url, version, backend),
+        // fill 一律经由 gated_fill（按站点授权与频率限制），写操作一律经由 prepare_write，v3 的三个方法与 v4 的
+        // recent 在会话分派中处理；走到这里说明调用方绕过了它们，拒绝
         Call::Fill { .. }
         | Call::Save { .. }
         | Call::Update { .. }
         | Call::Search { .. }
         | Call::Open { .. }
-        | Call::Unlock => err(ErrorCode::NotAuthorized),
+        | Call::Unlock
+        | Call::Recent => err(ErrorCode::NotAuthorized),
     }
 }
 

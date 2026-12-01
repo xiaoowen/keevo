@@ -382,6 +382,8 @@ impl VaultService {
                 let outputs = {
                     let mut vault = lock(&self.vault);
                     let mut pairings = lock(&self.pairings);
+                    // 使用记录：匹配的条目按最近使用排序，v4 的 recent 也用它（锁定时读不到，不排序）
+                    let _ = vault.load_usage();
                     let backend = CoreBackend::new(&vault);
                     let outputs = conn.on_frame(&frame, &mut Live(&mut pairings), &backend);
                     // 取用了凭据的条目记一次使用（列表排序）

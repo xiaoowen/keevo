@@ -161,6 +161,85 @@ mod tests {
         assert!(!backend.touch_id(), "新保险库没有启用 Touch ID");
     }
 
+    /// v4（`spec/ipc.md` §5.7）：匹配的条目按最近使用排序并标出最近的一个；`recent` 只列用过的登录；
+    /// 不匹配的网址像保存过的网站时给出 `lookalike`。
+    #[test]
+    fn usage_orders_candidates_and_lookalike_names_the_saved_site() {
+        use keevo_ipc::message::LookalikeKind;
+
+        use crate::backend::parse_id;
+
+        let mut v = vault();
+        let save = |v: &mut Vault, site: &str, title: &str, user: &str| {
+            apply(
+                v,
+                &WriteRequest {
+                    site: site.into(),
+                    ..request(WriteOp::Save {
+                        title: title.into(),
+                        username: user.into(),
+                        password: SecretText::new("pw"),
+                    })
+                },
+            )
+            .unwrap()
+        };
+        let personal = save(&mut v, "https://github.com", "GitHub", "octocat");
+        let work = save(&mut v, "https://github.com", "GitHub（工作）", "work");
+        let bot = save(&mut v, "https://github.com", "GitHub 机器人", "bot");
+        let news = save(&mut v, "https://news.example", "news.example", "reader");
+        let url = "https://github.com/login";
+        let listed = |v: &Vault| {
+            CoreBackend::new(v)
+                .candidates(url)
+                .into_iter()
+                .map(|c| (c.item_id, c.last_used))
+                .collect::<Vec<_>>()
+        };
+
+        // 没有用过：保持原来的顺序，不标记
+        v.load_usage().unwrap();
+        let original = listed(&v);
+        assert!(original.iter().all(|(_, mark)| mark.is_none()));
+        assert!(CoreBackend::new(&v).recent().is_empty());
+
+        // 用过之后：最近的在前并带记号，没有用过的保持原来的相对顺序
+        v.record_use(parse_id(&bot).unwrap(), 1_000).unwrap();
+        v.record_use(parse_id(&work).unwrap(), 2_000).unwrap();
+        v.record_use(parse_id(&news).unwrap(), 3_000).unwrap();
+        assert_eq!(
+            listed(&v),
+            [
+                (work.clone(), Some(true)),
+                (bot.clone(), None),
+                (personal, None)
+            ]
+        );
+        let recent: Vec<String> = CoreBackend::new(&v)
+            .recent()
+            .into_iter()
+            .map(|c| c.item_id)
+            .collect();
+        assert_eq!(recent, [news, work, bot]);
+
+        // 相似域名：只在不匹配时由协议层询问
+        let backend = CoreBackend::new(&v);
+        let like = backend.lookalike("https://www.glthub.com/login").unwrap();
+        assert_eq!(
+            (like.saved.as_str(), like.site.as_str(), like.kind),
+            ("github.com", "glthub.com", LookalikeKind::Similar)
+        );
+        let like = backend
+            .lookalike("https://github.com.login-check.example/")
+            .unwrap();
+        assert_eq!(
+            (like.saved.as_str(), like.site.as_str(), like.kind),
+            ("github.com", "login-check.example", LookalikeKind::Embedded)
+        );
+        assert_eq!(backend.lookalike("https://unrelated.example/"), None);
+        assert_eq!(backend.lookalike("https://gist.github.com/"), None);
+    }
+
     #[test]
     fn save_then_update_keeps_history() {
         let mut v = vault();

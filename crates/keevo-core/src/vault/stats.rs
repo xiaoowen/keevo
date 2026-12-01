@@ -127,6 +127,21 @@ impl Vault {
         result
     }
 
+    /// 读入使用记录，之后 [`Vault::last_used_ms`] 才有值。已经读入时什么也不做。
+    ///
+    /// # Errors
+    /// 已锁定时返回错误。
+    pub fn load_usage(&mut self) -> Result<()> {
+        self.load_stats()
+    }
+
+    /// 条目最近一次使用的时间（Unix 毫秒）。使用记录还没有读入（[`Vault::load_usage`]）、或条目从未使用时为
+    /// `None`。只读，供借用着保险库的调用方排序用。
+    #[must_use]
+    pub fn last_used_ms(&self, item_id: Id128) -> Option<u64> {
+        self.stats.as_ref()?.get(&item_id)?.last_used_ms
+    }
+
     fn load_stats(&mut self) -> Result<()> {
         if self.stats.is_some() {
             return Ok(());
