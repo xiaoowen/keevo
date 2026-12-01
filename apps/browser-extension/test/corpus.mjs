@@ -3,7 +3,7 @@
 // 自动填充回归语料库：在真实的无头 Chrome 中逐页检查内容脚本的字段识别与填充（test/corpus/*.html）。
 //
 // - 每个页面在 <script type="application/json" id="keevo-expect"> 中写明预期：
-//   icons：聚焦各字段后应出现的图标类别（login、otp；null 为不出现）；
+//   icons：聚焦各字段后应出现的图标类别（login、otp；null 为不出现）；focusWait：聚焦后等多久再检查（毫秒，默认 250）；
 //   fills：从某个字段的菜单（anchor）或从弹窗（anchor 为 null）填充后，各字段的值。
 // - 图标在封闭的 shadow root 中，页面读不到；这里经 DevTools 协议（DOM.getDocument pierce）读出它的无障碍标签。
 // - 填充由扩展的 Service Worker 直接发给内容脚本，与菜单、弹窗走同一条路径，但不需要 Keevo 与配对。
@@ -141,11 +141,11 @@ try {
     return found;
   }
 
-  async function focus(sel) {
+  async function focus(sel, wait = 250) {
     await page.eval(`(() => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; a?.blur?.(); })()`);
     await sleep(250);
     await page.eval(`${resolve(sel)}.focus()`);
-    await sleep(250);
+    await sleep(wait);
   }
 
   async function read(key) {
@@ -194,7 +194,7 @@ try {
       await load(url);
       for (const [sel, kind] of Object.entries(expect.icons)) {
         iconTotal += 1;
-        await focus(sel);
+        await focus(sel, expect.focusWait);
         const got = await iconKind();
         if (got === kind) iconOk += 1;
         else problems.push(`聚焦 ${sel}：图标应为 ${kind}，实际 ${got}`);
@@ -202,7 +202,7 @@ try {
       for (const step of expect.fills) {
         fillTotal += 1;
         await load(url);
-        if (step.anchor) await focus(step.anchor);
+        if (step.anchor) await focus(step.anchor, expect.focusWait);
         const outcome = await sw.eval(`(async () => {
           const [tab] = await chrome.tabs.query({ url: ${JSON.stringify(url)} });
           return chrome.tabs.sendMessage(tab.id, {

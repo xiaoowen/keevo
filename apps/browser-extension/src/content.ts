@@ -677,6 +677,22 @@
 
   // ---- 事件
 
+  /** 聚焦时还不可见的输入框，过这么久再看（毫秒）。 */
+  const REVEAL_CHECKS_MS = [250, 600];
+
+  /**
+   * 有的网站在聚焦之后才让输入框淡入（浮动标签：聚焦前输入框是透明的，上面盖着标签文字，如 Udemy）。聚焦时不可见的
+   * 输入框稍后再看两次，那时仍是焦点且已经可见才显示图标。只是把判断推后，可见性的要求不变：一直透明的输入框
+   * 不显示图标，也不填充（docs/security.md §12）。
+   */
+  function showIconOnceRevealed(field: HTMLInputElement): void {
+    for (const delay of REVEAL_CHECKS_MS) {
+      setTimeout(() => {
+        if (anchor === field && deepActive() === field && !icon && visible(field)) showIcon(field);
+      }, delay);
+    }
+  }
+
   document.addEventListener(
     "focusin",
     (e) => {
@@ -688,6 +704,7 @@
       anchor = target as HTMLInputElement;
       anchorKind = kind;
       if (visible(anchor)) showIcon(anchor);
+      else showIconOnceRevealed(anchor);
     },
     true,
   );

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>聚焦后才淡入的输入框</title>
+<!-- 自动填充回归语料（合成页面）。预期结果见 keevo-expect：icons 为聚焦各字段后应出现的图标（login、otp，null 为不出现）；
+     fills 为填充后各字段的值（anchor 为 null 表示从弹窗填充）。$U、$P、$T 为测试用的用户名、密码与一次性密码。
+     focusWait 为聚焦后等多久再检查（毫秒，默认 250）。 -->
+<script type="application/json" id="keevo-expect">
+{
+  "title": "聚焦后才淡入的输入框",
+  "pattern": "浮动标签：邮箱框在聚焦前 opacity:0，聚焦后页面脚本加上类名，延迟 150 毫秒再用 100 毫秒淡入（Udemy）",
+  "focusWait": 900,
+  "icons": {
+    "#email": "login"
+  },
+  "fills": [
+    {
+      "anchor": "#email",
+      "expect": {
+        "#email": "$U"
+      }
+    },
+    {
+      "anchor": null,
+      "outcome": "no_password_field",
+      "expect": {
+        "#email": ""
+      }
+    }
+  ]
+}
+</script>
+<style>
+  .group { position: relative; width: 280px; height: 48px; border: 1px solid #888; border-radius: 4px }
+  .group label { position: absolute; left: 12px; top: 14px; pointer-events: none }
+  .group input { width: 100%; height: 100%; box-sizing: border-box; border: 0; padding: 16px 12px 0; opacity: 0; transition: opacity 100ms linear }
+  .group.active input { opacity: 1; transition: opacity 100ms linear 150ms }
+  .group.active label { top: 2px; font-size: 12px }
+</style>
+<body style="margin:40px;font:16px sans-serif">
+<form onsubmit="return false"><div class="group" id="group"><input id="email" type="email" name="email"><label for="email">Email</label></div><p><button>Continue</button></p></form>
+<script>
+  const group = document.getElementById("group");
+  const email = document.getElementById("email");
+  email.addEventListener("focus", () => group.classList.add("active"));
+  email.addEventListener("blur", () => { if (!email.value) group.classList.remove("active"); });
+</script>
+</body>
+</html>

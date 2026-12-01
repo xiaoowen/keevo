@@ -47,7 +47,7 @@
 | Shopify | 全球主流 | 2026-11-20 | ✓ |
 | Mailchimp | 全球主流 | 2026-11-20 | ✓ |
 | Coursera | 全球主流 | 2026-11-20 | ✓ |
-| Udemy | 全球主流 | 2026-11-20 | ✗ 聚焦 #form-group--1：图标应为 login，实际 null；从 #form-group--1 的菜单填充：结果应为 filled，实际 no_password_field；#form-group--1 应为 "corpus-user"，实际 ""（备注：邮箱框在页面脚本运行前是透明的（opacity 0），真实网页中聚焦后由页面脚本改为可见；快照没有脚本，无法复现。按 docs/security.md §12 不填透明字段，计为失败） |
+| Udemy | 全球主流 | 2026-11-20 | ✗ 聚焦 #form-group--1：图标应为 login，实际 null；从 #form-group--1 的菜单填充：结果应为 filled，实际 no_password_field；#form-group--1 应为 "corpus-user"，实际 ""（备注：邮箱框在页面脚本运行前是透明的（opacity 0），真实网页中聚焦后由页面脚本改为可见；快照没有脚本，无法复现，仍计为失败。聚焦后才淡入的输入框自 2026-12-01 起稍后再判断一次可见性，由合成页面 38、39 覆盖；真实网页上尚未复查） |
 | Proton | 全球主流 | 2026-11-20 | ✓ |
 | Indeed | 全球主流 | 2026-11-20 | ✓ |
 | Bank of America | 全球主流 | 2026-11-20 | ✓ |
