@@ -44,6 +44,19 @@ pub struct ImportPreview {
     pub duplicates: u32,
     /// 带有附件（暂不导入）的条目数。
     pub with_attachments: u32,
+    /// 随条目一起导入的附件数（Keevo 带附件的加密导出文件；不含重复条目的）。
+    pub attachments: u32,
+}
+
+/// 一次导出会带上的附件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ExportAttachments {
+    /// 个数。
+    pub count: u32,
+    /// 内容的总字节数。
+    pub bytes: u64,
+    /// 连同条目，导出文件是否不超过上限（512 MiB）。
+    pub fits: bool,
 }
 
 /// 导入结果。
@@ -118,10 +131,12 @@ impl KeevoVault {
         let duplicates = import::duplicates(&self.vault(), &parsed.items)?;
         let mut groups: BTreeMap<(String, Option<String>), u32> = BTreeMap::new();
         let mut with_attachments = 0usize;
+        let mut attachments = 0usize;
         for (item, dup) in parsed.items.iter().zip(&duplicates) {
             if *dup {
                 continue;
             }
+            attachments = attachments.saturating_add(item.files.len());
             let key = (
                 crate::item_type_name(item.item_type).to_owned(),
                 item.original.map(str::to_owned),
@@ -145,6 +160,7 @@ impl KeevoVault {
             total: count(parsed.items.len().saturating_sub(skipped)),
             duplicates: count(skipped),
             with_attachments: count(with_attachments),
+            attachments: count(attachments),
         };
         *self.pending_import() = Some(Pending {
             items: parsed.items,
@@ -218,19 +234,39 @@ impl KeevoVault {
         Ok(moved)
     }
 
+    /// 导出全部保险库（或 `vault_id`）时会带上的附件：个数、总大小，以及文件是否放得下（界面在导出前显示）。
+    ///
+    /// # Errors
+    /// 已锁定；保险库不存在。
+    pub fn export_attachments(
+        &self,
+        vault_id: Option<String>,
+    ) -> Result<ExportAttachments, KeevoError> {
+        let only = vault_id.as_deref().map(parse_id).transpose()?;
+        let totals = export::attachment_totals(&self.vault(), only)?;
+        Ok(ExportAttachments {
+            count: count(totals.count),
+            bytes: totals.bytes,
+            fits: totals.fits(),
+        })
+    }
+
     /// 导出到 `path`（新文件，权限 0600）。`format`：`keevo`（需要 `export_password`，满足 [`export_password_ok`]）、
     /// `json`、`csv`。`vault_id` 为 `None` 时导出全部保险库。任何格式都要求 2 分钟内为导出重新验证过用户
     /// （[`KeevoVault::reverify_for_export`]），且每次验证只能导出一次。返回导出的条目数。加密导出约需一秒。
     ///
     /// # Errors
     /// 已锁定；保险库不存在；导出密码不满足要求；没有为导出重新验证（`InvalidInput { message: "reverify" }`）；
-    /// 文件无法写入。
+    /// 带附件的文件会超过上限（`InvalidInput { message: "export too large" }`）；文件无法写入。
+    ///
+    /// `include_attachments`：把附件一起导出，只对 `keevo` 有效；有附件时写出第 2 版的加密文件（`spec/export.md` §6）。
     pub fn export_vault(
         &self,
         path: String,
         format: String,
         vault_id: Option<String>,
         export_password: Option<String>,
+        include_attachments: bool,
     ) -> Result<u32, KeevoError> {
         let format = Format::parse(&format).ok_or_else(|| KeevoError::InvalidInput {
             message: "export format".into(),
@@ -251,12 +287,19 @@ impl KeevoVault {
                 message: "reverify".into(),
             });
         }
+        let with_attachments = include_attachments && format == Format::Keevo;
+        if with_attachments && !export::attachment_totals(&vault, only)?.fits() {
+            return Err(KeevoError::InvalidInput {
+                message: "export too large".into(),
+            });
+        }
         let password = export_password.map(zeroize::Zeroizing::new);
         let exported = export::export(
             &vault,
             format,
             only,
             password.as_deref().map(String::as_str),
+            with_attachments,
         )?;
         drop(vault);
         write_new_file(Path::new(&path), &exported.bytes).map_err(|e| KeevoError::Internal {

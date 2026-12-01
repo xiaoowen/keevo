@@ -205,6 +205,116 @@ fn keyset() {
     }
 }
 
+/// 加密导出文件第 2 版（`spec/export.md` §6，带附件）：独立实现生成的 `export-v2.json`。写出逐字节相同
+/// （大文件比对 SHA-256）；NFKD 等价的口令都能打开；反例按期望的错误失败。
+#[test]
+fn export_files_v2() {
+    const EXPORT: &str = include_str!("../../../spec/test-vectors/export-v2.json");
+    let doc: Value = serde_json::from_str(EXPORT).unwrap();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    // 生成器的 det：SHA-256("keevo-test-vector/<标签>/<计数>") 依次拼接
+    let det = |label: &str, n: usize| {
+        let mut out = Vec::new();
+        let mut counter = 0u32;
+        while out.len() < n {
+            out.extend_from_slice(&crate::sha256(
+                format!("keevo-test-vector/{label}/{counter}").as_bytes(),
+            ));
+            counter += 1;
+        }
+        out.truncate(n);
+        out
+    };
+    for case in doc["valid"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let password = case["password"].as_str().unwrap();
+        let params = KdfParams::decode(&bytes(&case["kdf_params"])).unwrap();
+        let manifest = bytes(&case["manifest"]);
+        let lengths: Vec<usize> = case["chunk_lengths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| usize::try_from(n.as_u64().unwrap()).unwrap())
+            .collect();
+        let chunks: Vec<Vec<u8>> = match case.get("chunks") {
+            Some(cs) => cs.as_array().unwrap().iter().map(bytes).collect(),
+            None => {
+                // with_attachments：一个 65543 字节的附件按 64 KiB 分块
+                let data = det("export2/attachment", lengths.iter().sum());
+                data.chunks(crate::EXPORT_CHUNK_LEN)
+                    .map(<[u8]>::to_vec)
+                    .collect()
+            }
+        };
+        assert_eq!(
+            chunks.iter().map(Vec::len).collect::<Vec<_>>(),
+            lengths,
+            "{name}"
+        );
+        for (c, expected) in chunks.iter().zip(case["chunks_sha256"].as_array().unwrap()) {
+            assert_eq!(
+                hex(&crate::sha256(c)),
+                expected.as_str().unwrap(),
+                "{name}: 块"
+            );
+        }
+        let nonces: Vec<[u8; 24]> = case["nonces"].as_array().unwrap().iter().map(arr).collect();
+        let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+        let sealed = crate::export::seal_export_v2_with(password, &params, &manifest, &refs, |i| {
+            Ok(nonces[usize::try_from(i).unwrap()])
+        })
+        .unwrap();
+        assert_eq!(
+            u64::try_from(sealed.len()).unwrap(),
+            case["file_length"].as_u64().unwrap(),
+            "{name}: 长度"
+        );
+        assert_eq!(
+            hex(&crate::sha256(&sealed)),
+            case["file_sha256"].as_str().unwrap(),
+            "{name}: 写出"
+        );
+        if let Some(file) = case.get("file") {
+            assert_eq!(sealed, bytes(file), "{name}: 写出（全文）");
+        }
+        for pw in [
+            Some(password),
+            case.get("equivalent_password").and_then(Value::as_str),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let opened = crate::open_export_v2(pw, &sealed).unwrap();
+            assert_eq!(opened.manifest.as_slice(), manifest.as_slice(), "{name}");
+            assert_eq!(opened.chunks.len(), chunks.len(), "{name}");
+            for (got, want) in opened.chunks.iter().zip(&chunks) {
+                assert_eq!(got.as_slice(), want.as_slice(), "{name}");
+            }
+        }
+    }
+    let invalid = doc["invalid"].as_array().unwrap();
+    assert!(invalid.len() >= 20);
+    for case in invalid {
+        let name = case["name"].as_str().unwrap();
+        let err = crate::open_export_v2(case["password"].as_str().unwrap(), &bytes(&case["file"]))
+            .err()
+            .unwrap_or_else(|| panic!("{name} 应当失败"));
+        let ok = match case["error"].as_str().unwrap() {
+            "malformed" => err == CryptoError::Malformed,
+            "unsupported_version" => err == CryptoError::UnsupportedVersion,
+            "decryption_failed" => err == CryptoError::DecryptionFailed,
+            "kdf_invalid" => matches!(
+                err,
+                CryptoError::KdfBelowMinimum
+                    | CryptoError::KdfAboveMaximum
+                    | CryptoError::UnsupportedAlgorithm
+            ),
+            other => panic!("未知的错误码 {other}"),
+        };
+        assert!(ok, "{name}: 期望 {}，实际 {err:?}", case["error"]);
+    }
+}
+
 /// 加密导出文件（`spec/export.md` §3，草案）：独立实现生成的 `export-v1.json`。写出逐字节相同；
 /// NFKD 等价的口令都能打开；反例按期望的错误失败。
 #[test]

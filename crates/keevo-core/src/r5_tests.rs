@@ -277,7 +277,7 @@ fn r5_export_import_round_trip_keeps_password() {
         }],
     )
     .unwrap();
-    let json = crate::export::export(&v, crate::export::Format::Json, None, None).unwrap();
+    let json = crate::export::export(&v, crate::export::Format::Json, None, None, false).unwrap();
     let back = import::parse(Source::Keevo, &json.bytes, None).unwrap();
     let got = password_of(&back.items[0]);
     println!("r5: 导出前 {pw:?}，导入后 {got:?}");
@@ -288,8 +288,20 @@ fn r5_export_import_round_trip_keeps_password() {
 #[test]
 fn r5_export_rejects_trivial_password() {
     let (_t, v, _) = setup();
-    let spaces = crate::export::export(&v, crate::export::Format::Keevo, None, Some("          "));
-    let same = crate::export::export(&v, crate::export::Format::Keevo, None, Some("aaaaaaaaaa"));
+    let spaces = crate::export::export(
+        &v,
+        crate::export::Format::Keevo,
+        None,
+        Some("          "),
+        false,
+    );
+    let same = crate::export::export(
+        &v,
+        crate::export::Format::Keevo,
+        None,
+        Some("aaaaaaaaaa"),
+        false,
+    );
     println!(
         "r5: 10 个空格 → {:?}；aaaaaaaaaa → {:?}",
         spaces.as_ref().map(|_| "Ok"),

@@ -23,6 +23,7 @@ fn review5c_m4_export_rechecks_epoch_when_consuming_authorization() {
                 "json".into(),
                 None,
                 None,
+                false,
             )
         });
         ready.recv().unwrap();
@@ -99,6 +100,7 @@ fn review5_l8_failed_restore_invalidates_export_reverification() {
         "json".into(),
         None,
         None,
+        false,
     );
     assert!(
         result.is_err(),
@@ -1629,21 +1631,21 @@ fn import_and_export() {
     // 导出要求刚刚为导出重新验证过，且只能用一次
     let out = f.dir.join("out.csv").to_string_lossy().into_owned();
     assert!(matches!(
-        f.vault.export_vault(out.clone(), "csv".into(), None, None),
+        f.vault.export_vault(out.clone(), "csv".into(), None, None, false),
         Err(KeevoError::InvalidInput { message }) if message == "reverify"
     ));
     // 夹具没有本机密钥，无法走主密码验证；这里直接记下"刚刚为导出验证过"
     f.vault.note_export_reverified();
     assert_eq!(
         f.vault
-            .export_vault(out.clone(), "csv".into(), None, None)
+            .export_vault(out.clone(), "csv".into(), None, None, false)
             .unwrap(),
         2,
         "CSV 只有登录"
     );
     assert!(
         f.vault
-            .export_vault(out.clone(), "csv".into(), None, None)
+            .export_vault(out.clone(), "csv".into(), None, None, false)
             .is_err()
     );
     {
@@ -1662,8 +1664,7 @@ fn import_and_export() {
             enc.clone(),
             "keevo".into(),
             None,
-            Some("plum orbit cactus velvet 41".into())
-        ),
+            Some("plum orbit cactus velvet 41".into()), false),
         Err(KeevoError::InvalidInput { message }) if message == "reverify"
     ));
     assert!(!export_password_ok("          ".into()));
@@ -1676,7 +1677,8 @@ fn import_and_export() {
                 enc.clone(),
                 "keevo".into(),
                 None,
-                Some("plum orbit cactus velvet 41".into())
+                Some("plum orbit cactus velvet 41".into()),
+                false
             )
             .unwrap(),
         6
@@ -1701,6 +1703,104 @@ fn import_and_export() {
     // 撤销：移到最近删除
     assert_eq!(f.vault.undo_import(result.item_ids.clone()).unwrap(), 6);
     assert!(f.vault.items().unwrap().iter().all(|i| i.trashed));
+}
+
+/// 带附件的加密导出（`spec/export.md` §6）：导出前能查到附件的个数与大小；导入预览写明附件数；
+/// 导入到另一个账户后内容一致；撤销导入后附件随条目一起进入最近删除。
+#[test]
+fn export_and_import_with_attachments() {
+    const PASSWORD: &str = "plum orbit cactus velvet 41";
+    let f = Fixture::new();
+    let item = f.login("带附件");
+    let src = f.dir.join("ca-certificate.pem");
+    let content = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n".repeat(3000);
+    std::fs::write(&src, &content).unwrap();
+    f.vault
+        .add_attachment(item, src.to_string_lossy().into_owned())
+        .unwrap();
+    assert_eq!(
+        f.vault.export_attachments(None).unwrap(),
+        crate::import::ExportAttachments {
+            count: 1,
+            bytes: u64::try_from(content.len()).unwrap(),
+            fits: true
+        }
+    );
+    let path = |name: &str| f.dir.join(name).to_string_lossy().into_owned();
+    // 不带附件：旧版 Keevo 也能读的第 1 版；明文格式即使要求带附件也不带
+    for (name, format, password, include) in [
+        ("plain.keevo-export", "keevo", Some(PASSWORD), false),
+        ("all.json", "json", None, true),
+    ] {
+        f.vault.note_export_reverified();
+        f.vault
+            .export_vault(
+                path(name),
+                format.into(),
+                None,
+                password.map(Into::into),
+                include,
+            )
+            .unwrap();
+    }
+    let v1 = std::fs::read(path("plain.keevo-export")).unwrap();
+    assert_eq!(v1.get(8), Some(&1));
+    assert!(
+        !String::from_utf8(std::fs::read(path("all.json")).unwrap())
+            .unwrap()
+            .contains("ca-certificate.pem")
+    );
+
+    f.vault.note_export_reverified();
+    f.vault
+        .export_vault(
+            path("with.keevo-export"),
+            "keevo".into(),
+            None,
+            Some(PASSWORD.into()),
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read(path("with.keevo-export")).unwrap().get(8),
+        Some(&2)
+    );
+
+    let other = Fixture::new();
+    let preview = other
+        .vault
+        .prepare_import(
+            path("with.keevo-export"),
+            "keevo".into(),
+            Some(PASSWORD.into()),
+        )
+        .unwrap();
+    assert_eq!(
+        (preview.total, preview.attachments, preview.with_attachments),
+        (1, 1, 0)
+    );
+    let result = other
+        .vault
+        .commit_import(other.vault_id.clone(), None)
+        .unwrap();
+    let detail = other.vault.item(result.item_ids[0].clone()).unwrap();
+    let entry = detail
+        .fields
+        .iter()
+        .find_map(|x| x.attachment.clone())
+        .unwrap();
+    assert_eq!(entry.name, "ca-certificate.pem");
+    let out = other.dir.join("restored.pem");
+    other
+        .vault
+        .save_attachment(
+            result.item_ids[0].clone(),
+            entry.id,
+            out.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), content);
+    assert_eq!(other.vault.undo_import(result.item_ids).unwrap(), 1);
 }
 
 #[test]

@@ -252,6 +252,7 @@ fn write_dedupe_and_round_trip() {
         crate::export::Format::Keevo,
         None,
         Some("plum orbit cactus velvet 41"),
+        false,
     )
     .unwrap();
     assert_eq!(exported.count, 6);
@@ -290,17 +291,17 @@ fn write_dedupe_and_round_trip() {
         "export password",
     ] {
         assert_eq!(
-            crate::export::export(v, crate::export::Format::Keevo, None, Some(weak)).err(),
+            crate::export::export(v, crate::export::Format::Keevo, None, Some(weak), false).err(),
             Some(crate::CoreError::OutOfRange),
             "导出密码至少 10 个字符、不全是空白、强度达到很强：{weak:?}"
         );
     }
 
     // 明文 JSON 与 CSV
-    let json = crate::export::export(v, crate::export::Format::Json, None, None).unwrap();
+    let json = crate::export::export(v, crate::export::Format::Json, None, None, false).unwrap();
     let back = parse(Source::Keevo, &json.bytes, None).unwrap();
     assert_eq!(back.items.len(), 6);
-    let csv = crate::export::export(v, crate::export::Format::Csv, None, None).unwrap();
+    let csv = crate::export::export(v, crate::export::Format::Csv, None, None, false).unwrap();
     let text = core::str::from_utf8(&csv.bytes).unwrap();
     assert!(text.starts_with("name,url,username,password,note,totp\n"));
     let logins = parse(Source::Chrome, &csv.bytes, None).unwrap();
@@ -490,4 +491,264 @@ fn keevo_export_mismatched_fields_are_skipped() {
     assert_eq!(item.text_of(Purpose::Username), Some("octocat"));
     let notes = item.text_of(Purpose::Notes).unwrap();
     assert!(notes.contains("4 个字段的格式不对"), "{notes}");
+}
+
+/// 带附件的加密导出（`spec/export.md` §6）：导出再导入，附件的名称、内容、添加时间与在字段中的位置都不变；
+/// 没有附件、或不带附件时仍是第 1 版；明文格式不含附件。
+#[test]
+fn keevo_export_round_trips_attachments() {
+    use crate::attachment::CHUNK_LEN;
+    use crate::export::{Format, attachment_totals, export};
+
+    const PASSWORD: &str = "plum orbit cactus velvet 41";
+    let mut tv = temp_vault();
+    let v = &mut tv.vault;
+    let vault_id = v.vaults().unwrap()[0].id;
+    let plain = v
+        .create_item_from_template(
+            vault_id,
+            "没有附件",
+            crate::templates::template(ItemType::Login, crate::templates::Preset::Default),
+        )
+        .unwrap();
+    let with = v
+        .create_item_from_template(
+            vault_id,
+            "带附件",
+            crate::templates::template(ItemType::SecureNote, crate::templates::Preset::Default),
+        )
+        .unwrap();
+    // 一个跨三块、最后一块不满；一个恰好一整块；一个空文件
+    let big: Vec<u8> = (0..CHUNK_LEN * 2 + 123)
+        .map(|i| u8::try_from(i % 251).unwrap())
+        .collect();
+    let exact = vec![0xA5u8; CHUNK_LEN];
+    v.add_attachment(with, "证书.pem", &big, 1_700_000_000_000)
+        .unwrap();
+    v.add_attachment(with, "整块.bin", &exact, 1_700_000_000_001)
+        .unwrap();
+    v.add_attachment(with, "empty.txt", b"", 1_700_000_000_002)
+        .unwrap();
+    let totals = attachment_totals(v, None).unwrap();
+    assert_eq!(
+        (totals.count, totals.bytes),
+        (3, u64::try_from(big.len() + exact.len()).unwrap())
+    );
+    assert!(totals.fits());
+
+    // 不带附件：第 1 版，清单里没有附件字段
+    let without = export(v, Format::Keevo, None, Some(PASSWORD), false).unwrap();
+    assert_eq!(keevo_crypto::export_version(&without.bytes), Some(1));
+    let parsed = parse(Source::Keevo, &without.bytes, Some(PASSWORD)).unwrap();
+    assert!(parsed.items.iter().all(|i| i.files.is_empty()));
+    // 明文 JSON 不含附件
+    let json = export(v, Format::Json, None, None, true).unwrap();
+    let text = std::str::from_utf8(&json.bytes).unwrap();
+    assert!(text.contains("\"version\": 1") && !text.contains("证书.pem"));
+
+    // 带附件：第 2 版
+    let exported = export(v, Format::Keevo, None, Some(PASSWORD), true).unwrap();
+    assert_eq!(keevo_crypto::export_version(&exported.bytes), Some(2));
+    assert_eq!(exported.count, 2);
+    assert_eq!(
+        parse(
+            Source::Keevo,
+            &exported.bytes,
+            Some("wrong horse battery 9")
+        )
+        .err(),
+        Some(ImportError::WrongPassword)
+    );
+    let parsed = parse(Source::Keevo, &exported.bytes, Some(PASSWORD)).unwrap();
+    let item = by_title(&parsed, "带附件");
+    assert_eq!(item.files.len(), 3);
+    assert!(by_title(&parsed, "没有附件").files.is_empty());
+
+    // 导入到另一个保险库（另一个账户）：内容逐字节一致
+    let mut other = temp_vault();
+    let o = &mut other.vault;
+    let target = o.vaults().unwrap()[0].id;
+    let ids = o.import_items(target, parsed.items, None).unwrap();
+    assert_eq!(ids.len(), 2);
+    let imported = ids
+        .iter()
+        .map(|id| o.item(*id).unwrap())
+        .find(|view| view.doc.overview().title == "带附件")
+        .unwrap();
+    let mut refs: Vec<keevo_format::AttachmentRef> = imported
+        .doc
+        .records
+        .values()
+        .filter_map(|r| match &r.value {
+            Some(keevo_format::RecordValue::Field(f)) => match &f.data {
+                FieldData::Attachment(a) => Some(a.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    refs.sort_by_key(|a| a.added);
+    assert_eq!(
+        refs.iter()
+            .map(|a| (a.name.as_str(), a.added))
+            .collect::<Vec<_>>(),
+        [
+            ("证书.pem", 1_700_000_000_000),
+            ("整块.bin", 1_700_000_000_001),
+            ("empty.txt", 1_700_000_000_002)
+        ]
+    );
+    for (a, expected) in refs
+        .iter()
+        .zip([big.as_slice(), exact.as_slice(), b"".as_slice()])
+    {
+        assert!(a.sha256.is_some() && a.id != crate::Id128::ZERO);
+        assert_eq!(
+            o.attachment_data(imported.id, a.id).unwrap().as_slice(),
+            expected
+        );
+    }
+    let _ = plain;
+
+    // 只导出一个没有附件的范围时仍是第 1 版：这里把带附件的条目移入回收站
+    v.trash_item(with).unwrap();
+    let none = export(v, Format::Keevo, None, Some(PASSWORD), true).unwrap();
+    assert_eq!(keevo_crypto::export_version(&none.bytes), Some(1));
+    assert_eq!(attachment_totals(v, None).unwrap().count, 0);
+}
+
+/// 第 2 版的清单与附件块对不上时整次导入失败：块数不对、长度不对、SHA-256 不对、多出的块、附件出现在第 1 版中。
+#[test]
+fn keevo_export_v2_manifest_must_match_chunks() {
+    use crate::attachment::CHUNK_LEN;
+    const PASSWORD: &str = "plum orbit cactus velvet 41";
+    let data = vec![3u8; CHUNK_LEN + 5];
+    let sha = |d: &[u8]| {
+        keevo_crypto::sha256(d)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let manifest = |version: u32, name: &str, size: usize, sha256: &str, extra: &str| {
+        format!(
+            r#"{{"format":"keevo-export","version":{version},"exported_at":"2026-12-01T00:00:00Z","vaults":[{{"name":"v","items":[{{"type":"secure_note","title":"t","fields":[{{"kind":"attachment","label":"f"{extra},"attachment":{{"name":"{name}","size":{size},"added":5,"sha256":"{sha256}"}}}}]}}]}}]}}"#
+        )
+    };
+    let seal = |manifest: &str, chunks: &[&[u8]]| {
+        keevo_crypto::seal_export_v2(PASSWORD, &fast_params(), manifest.as_bytes(), chunks).unwrap()
+    };
+    let good = sha(&data);
+    let (first, second) = data.split_at(CHUNK_LEN);
+    let ok = seal(
+        &manifest(2, "a.bin", data.len(), &good, ""),
+        &[first, second],
+    );
+    let parsed = parse(Source::Keevo, &ok, Some(PASSWORD)).unwrap();
+    assert_eq!(parsed.items[0].files[0].data.as_slice(), data.as_slice());
+
+    let bad: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "少一块",
+            seal(&manifest(2, "a.bin", data.len(), &good, ""), &[first]),
+        ),
+        (
+            "多一块",
+            seal(
+                &manifest(2, "a.bin", data.len(), &good, ""),
+                &[first, second, b"x"],
+            ),
+        ),
+        (
+            "第一块不满",
+            seal(
+                &manifest(2, "a.bin", data.len(), &good, ""),
+                &[&first[1..], second],
+            ),
+        ),
+        (
+            "大小不符",
+            seal(
+                &manifest(2, "a.bin", data.len() - 1, &good, ""),
+                &[first, second],
+            ),
+        ),
+        (
+            "哈希不符",
+            seal(
+                &manifest(2, "a.bin", data.len(), &sha(b"other"), ""),
+                &[first, second],
+            ),
+        ),
+        (
+            "哈希格式不对",
+            seal(
+                &manifest(2, "a.bin", data.len(), "abc", ""),
+                &[first, second],
+            ),
+        ),
+        (
+            "文件名含路径",
+            seal(
+                &manifest(2, "../a.bin", data.len(), &good, ""),
+                &[first, second],
+            ),
+        ),
+        (
+            "附件字段又带了值",
+            seal(
+                &manifest(2, "a.bin", data.len(), &good, r#","value":"x""#),
+                &[first, second],
+            ),
+        ),
+        (
+            "超过单个附件的上限",
+            seal(
+                &manifest(
+                    2,
+                    "a.bin",
+                    crate::attachment::MAX_ATTACHMENT_LEN + 1,
+                    &good,
+                    "",
+                ),
+                &[first, second],
+            ),
+        ),
+    ];
+    for (what, file) in &bad {
+        assert_eq!(
+            parse(Source::Keevo, file, Some(PASSWORD)).err(),
+            Some(ImportError::Malformed),
+            "{what}"
+        );
+    }
+    // 清单的版本必须与文件的版本一致
+    let v1_manifest = seal(
+        &manifest(1, "a.bin", data.len(), &good, ""),
+        &[first, second],
+    );
+    assert_eq!(
+        parse(Source::Keevo, &v1_manifest, Some(PASSWORD)).err(),
+        Some(ImportError::NotRecognized)
+    );
+    // 第 1 版的文件、明文 JSON 中出现附件
+    let in_v1 = keevo_crypto::seal_export(
+        PASSWORD,
+        &fast_params(),
+        manifest(1, "a.bin", data.len(), &good, "").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        parse(Source::Keevo, &in_v1, Some(PASSWORD)).err(),
+        Some(ImportError::Malformed)
+    );
+    assert_eq!(
+        parse(
+            Source::Keevo,
+            manifest(2, "a.bin", 0, &sha(b""), "").as_bytes(),
+            None
+        )
+        .err(),
+        Some(ImportError::NotRecognized),
+        "明文 JSON 没有第 2 版"
+    );
 }

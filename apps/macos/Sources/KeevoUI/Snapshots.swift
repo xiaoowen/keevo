@@ -180,7 +180,7 @@ public enum Snapshots {
             ImportGroup(itemType: "ssh_key", original: nil, count: 1),
             ImportGroup(itemType: "secure_note", original: "credit_card", count: 3),
             ImportGroup(itemType: "secure_note", original: "identity", count: 1),
-        ], total: 159, duplicates: 4, withAttachments: 2)
+        ], total: 159, duplicates: 4, withAttachments: 2, attachments: 0)
         await shooter.shoot("import-source", sheet: true) { ImportSheet(file: exportFile) }
         await shooter.shoot("import-password", sheet: true) { ImportSheet(step: .password, file: exportFile) }
         await shooter.shoot("import-preview", sheet: true) { ImportSheet(step: .preview, file: exportFile, preview: preview) }

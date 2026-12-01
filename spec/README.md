@@ -13,7 +13,7 @@
 | [secret-refs.md](secret-refs.md)：`keevo://` 密钥引用的语法与解析 | 0.1 | 草案（M1.4） | 单元测试（`keevo-core` 的 `secret_ref`） |
 | [cli.md](cli.md)：命令行工具与 Vault Service 的协议、终端会话授权 | 0.3 | 草案（M1.4） | 集成测试（`keevo-service` 的 `cli`） |
 | [ssh-agent.md](ssh-agent.md)：SSH Agent 的消息、密钥、授权策略 | 0.5 | 草案（M1.5） | Ed25519：RFC 8032 已知答案；与 OpenSSH 的互通测试（`ssh-add`、`ssh-keygen -Y`）；导入：`ssh-keygen` 与 `openssl` 生成的私钥（`crates/keevo-ssh/src/testdata/`） |
-| [export.md](export.md)：导出文件（Keevo 加密文件、JSON、CSV） | 1.1 | **已冻结**（文件格式；导出密码的强度要求不属于格式） | [test-vectors/export-v1.json](test-vectors/export-v1.json)（加密文件，独立实现生成）；单元测试（`keevo-crypto` 的 `export`、`keevo-core` 的 `import`：导出后再导入）；Bitwarden 有密码保护的导出：`openssl` 与 Python 独立生成的样例（`crates/keevo-core/src/import/testdata/`） |
+| [export.md](export.md)：导出文件（Keevo 加密文件、JSON、CSV） | 2.0 | **已冻结**（第 1 版的文件格式；导出密码的强度要求不属于格式）；§6 带附件的加密文件（第 2 版）是草案，尚未冻结 | [test-vectors/export-v1.json](test-vectors/export-v1.json)（加密文件，独立实现生成）；[export-v2.json](test-vectors/export-v2.json)（第 2 版，带附件）；单元测试（`keevo-crypto` 的 `export`、`keevo-core` 的 `import`：导出后再导入）；Bitwarden 有密码保护的导出：`openssl` 与 Python 独立生成的样例（`crates/keevo-core/src/import/testdata/`） |
 
 2026-11-18 冻结，此前经过四轮模型评审；M1.5 新增的附件与导出文件于 2026-11-20 冻结，经第五轮评审（预审、正式评审与六次确认）。报告与处理记录在 [docs/reviews/](../docs/reviews/)。
 

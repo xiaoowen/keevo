@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 use crate::Id128;
 use crate::error::{CoreError, Result};
 use crate::import::keevo::{
-    ExportCode, ExportField, ExportFile, ExportItem, ExportKv, ExportVault, FORMAT, VERSION,
+    ExportAttachment, ExportCode, ExportField, ExportFile, ExportItem, ExportKv, ExportVault,
+    FORMAT, VERSION, VERSION_2,
 };
 use crate::vault::Vault;
 
@@ -74,13 +75,18 @@ pub const MIN_EXPORT_PASSWORD_CHARS: usize = 10;
 /// 导出全部保险库，或 `only` 指定的一个。`password` 只用于 [`Format::Keevo`]，必须满足 [`export_password_ok`]。
 /// 加密导出约需一秒（Argon2id），应在后台线程调用。
 ///
+/// `attachments`：把附件一起导出。只对 [`Format::Keevo`] 有效（明文格式不含附件，`spec/export.md` §1）；有附件时
+/// 写出第 2 版的加密文件（§6），没有附件时仍是第 1 版，旧版 Keevo 照常能读。
+///
 /// # Errors
-/// 已锁定；保险库不存在；导出密码不满足要求（[`CoreError::OutOfRange`]）；序列化或加密失败。
+/// 已锁定；保险库不存在；导出密码不满足要求、或带附件的文件会超过 [`MAX_EXPORT_FILE_LEN`]（[`CoreError::OutOfRange`]）；
+/// 某个附件读不出来（损坏或缺失）；序列化或加密失败。
 pub fn export(
     vault: &Vault,
     format: Format,
     only: Option<Id128>,
     password: Option<&str>,
+    attachments: bool,
 ) -> Result<Exported> {
     let vaults = collect(vault, only)?;
     let mut count = vaults.iter().map(|(_, items)| items.len()).sum();
@@ -89,26 +95,141 @@ pub fn export(
             count = vaults
                 .iter()
                 .flat_map(|(_, items)| items)
-                .filter(|d| d.item_type == ItemType::Login)
+                .filter(|(_, d)| d.item_type == ItemType::Login)
                 .count();
             csv(&vaults)
         }
-        Format::Json => json(vaults)?,
+        Format::Json => json(&vaults, VERSION, &mut None, &Hashes::new())?,
         Format::Keevo => {
             let password = password.ok_or(CoreError::OutOfRange)?;
             if !export_password_ok(password) {
                 return Err(CoreError::OutOfRange);
             }
-            let plain = json(vaults)?;
-            let params = KdfParams::generate_default()?;
-            Zeroizing::new(keevo_crypto::seal_export(password, &params, &plain)?)
+            // 先走一遍，得到附件在文件中的顺序
+            let mut files = attachments.then(Vec::new);
+            json(&vaults, VERSION_2, &mut files, &Hashes::new())?;
+            match files {
+                Some(files) if !files.is_empty() => {
+                    seal_with_attachments(vault, password, &vaults, &files)?
+                }
+                // 没有附件：第 1 版，旧版 Keevo 也能读
+                _ => {
+                    let plain = json(&vaults, VERSION, &mut None, &Hashes::new())?;
+                    let params = KdfParams::generate_default()?;
+                    Zeroizing::new(keevo_crypto::seal_export(password, &params, &plain)?)
+                }
+            }
         }
     };
     Ok(Exported { bytes, count })
 }
 
-fn collect(vault: &Vault, only: Option<Id128>) -> Result<Vec<(String, Vec<ItemDoc>)>> {
-    let mut by_vault: BTreeMap<Id128, Vec<ItemDoc>> = BTreeMap::new();
+/// 带附件的导出文件的大小上限：与导入能读的文件一样大（[`crate::import::MAX_FILE_LEN`]）。
+pub const MAX_EXPORT_FILE_LEN: usize = crate::import::MAX_FILE_LEN;
+
+/// 一次导出会带上的附件。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttachmentTotals {
+    /// 个数。
+    pub count: usize,
+    /// 内容的总字节数。
+    pub bytes: u64,
+}
+
+impl AttachmentTotals {
+    /// 连同条目，文件是否放得下（留出清单与各段开销的余量）。
+    #[must_use]
+    pub fn fits(&self) -> bool {
+        // 每块 44 字节的开销（长度、nonce、标签），每个附件至多多出一块；清单按 256 MiB 的上限留不现实，
+        // 这里留 16 MiB，真正写出时再按实际大小检查
+        let u = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let chunks = self
+            .bytes
+            .div_ceil(u(crate::attachment::CHUNK_LEN))
+            .saturating_add(u(self.count));
+        self.bytes
+            .saturating_add(chunks.saturating_mul(44))
+            .saturating_add(16 * 1024 * 1024)
+            <= u(MAX_EXPORT_FILE_LEN)
+    }
+}
+
+/// 导出全部保险库（或 `only`）时会带上的附件的个数与总大小（界面在导出前显示）。
+///
+/// # Errors
+/// 已锁定；保险库不存在。
+pub fn attachment_totals(vault: &Vault, only: Option<Id128>) -> Result<AttachmentTotals> {
+    let mut totals = AttachmentTotals::default();
+    for (_, items) in collect(vault, only)? {
+        for (_, doc) in items {
+            for a in attachment_refs(&doc) {
+                totals.count = totals.count.saturating_add(1);
+                totals.bytes = totals
+                    .bytes
+                    .saturating_add(u64::try_from(a.size).unwrap_or(0));
+            }
+        }
+    }
+    Ok(totals)
+}
+
+fn attachment_refs(doc: &ItemDoc) -> impl Iterator<Item = &keevo_format::AttachmentRef> {
+    doc.records.values().filter_map(|v| match &v.value {
+        Some(RecordValue::Field(keevo_format::FieldValue {
+            data: FieldData::Attachment(a),
+            ..
+        })) => Some(a),
+        _ => None,
+    })
+}
+
+/// 第 2 版的加密文件（`spec/export.md` §6）：清单之后依次是各个附件的内容，每个附件从新的一块开始。
+fn seal_with_attachments(
+    vault: &Vault,
+    password: &str,
+    vaults: &Collected,
+    files: &[(Id128, Id128)],
+) -> Result<Zeroizing<Vec<u8>>> {
+    let mut contents = Vec::with_capacity(files.len());
+    let mut hashes = Hashes::new();
+    let mut total = 0usize;
+    for (item_id, attachment_id) in files {
+        // 读出时已经按引用核对了大小、文件名与 SHA-256（有承诺时）
+        let data = vault.attachment_data(*item_id, *attachment_id)?;
+        total = total.saturating_add(data.len());
+        if total > MAX_EXPORT_FILE_LEN {
+            return Err(CoreError::OutOfRange);
+        }
+        hashes.insert(*attachment_id, keevo_crypto::sha256(&data));
+        contents.push(data);
+    }
+    // 清单中每个附件都带内容的 SHA-256（引用里没有承诺的旧附件用刚算出的）
+    let mut order = Some(Vec::new());
+    let manifest = json(vaults, VERSION_2, &mut order, &hashes)?;
+    if order.as_deref() != Some(files) {
+        return Err(CoreError::Tampered);
+    }
+    let manifest = manifest.as_slice();
+    let chunks: Vec<&[u8]> = contents
+        .iter()
+        .flat_map(|d| d.chunks(keevo_crypto::EXPORT_CHUNK_LEN))
+        .collect();
+    let params = KdfParams::generate_default()?;
+    let sealed = Zeroizing::new(keevo_crypto::seal_export_v2(
+        password, &params, manifest, &chunks,
+    )?);
+    if sealed.len() > MAX_EXPORT_FILE_LEN {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(sealed)
+}
+
+type Collected = Vec<(String, Vec<(Id128, ItemDoc)>)>;
+/// 附件 ID → 内容的 SHA-256。
+type Hashes = BTreeMap<Id128, [u8; 32]>;
+
+fn collect(vault: &Vault, only: Option<Id128>) -> Result<Collected> {
+    let mut by_vault: BTreeMap<Id128, Vec<(Id128, ItemDoc)>> = BTreeMap::new();
     let infos = vault.vaults()?;
     if only.is_some_and(|id| !infos.iter().any(|v| v.id == id)) {
         return Err(CoreError::NotFound);
@@ -118,29 +239,42 @@ fn collect(vault: &Vault, only: Option<Id128>) -> Result<Vec<(String, Vec<ItemDo
             continue;
         }
         let view = vault.item(summary.id)?;
-        by_vault.entry(summary.vault_id).or_default().push(view.doc);
+        by_vault
+            .entry(summary.vault_id)
+            .or_default()
+            .push((summary.id, view.doc));
     }
     Ok(infos
         .into_iter()
         .filter(|v| only.is_none_or(|id| id == v.id))
         .map(|v| {
             let mut items = by_vault.remove(&v.id).unwrap_or_default();
-            items.sort_by_key(|d| d.overview().title.to_lowercase());
+            items.sort_by_key(|(_, d)| d.overview().title.to_lowercase());
             (v.name, items)
         })
         .collect())
 }
 
-fn json(vaults: Vec<(String, Vec<ItemDoc>)>) -> Result<Zeroizing<Vec<u8>>> {
+/// 写出 §2 的 JSON。`files` 为 `Some` 时附件字段也写出（第 2 版），并把（条目 ID，附件 ID）按出现的顺序放进去：
+/// 这就是加密文件中附件内容的顺序。
+fn json(
+    vaults: &Collected,
+    version: u32,
+    files: &mut Option<Vec<(Id128, Id128)>>,
+    hashes: &Hashes,
+) -> Result<Zeroizing<Vec<u8>>> {
     let file = ExportFile {
         format: FORMAT.into(),
-        version: VERSION,
+        version,
         exported_at: now_rfc3339(),
         vaults: vaults
-            .into_iter()
+            .iter()
             .map(|(name, docs)| ExportVault {
-                name,
-                items: docs.iter().map(item).collect(),
+                name: name.clone(),
+                items: docs
+                    .iter()
+                    .map(|(id, doc)| item(*id, doc, files, hashes))
+                    .collect(),
             })
             .collect(),
     };
@@ -150,7 +284,13 @@ fn json(vaults: Vec<(String, Vec<ItemDoc>)>) -> Result<Zeroizing<Vec<u8>>> {
     Ok(out)
 }
 
-fn item(doc: &ItemDoc) -> ExportItem {
+fn item(
+    item_id: Id128,
+    doc: &ItemDoc,
+    files: &mut Option<Vec<(Id128, Id128)>>,
+    hashes: &Hashes,
+) -> ExportItem {
+    let with_attachments = files.is_some();
     let overview = doc.overview();
     // 分区与字段按排序键排列
     let mut sections: Vec<(Id128, &keevo_format::SectionValue)> = doc
@@ -166,9 +306,9 @@ fn item(doc: &ItemDoc) -> ExportItem {
         .records
         .iter()
         .filter_map(|(k, v)| match (k, &v.value) {
-            // 附件不导出（spec/export.md §2）
+            // 附件只随第 2 版的加密文件导出（spec/export.md §2、§6）
             (RecordKey::Field(_), Some(RecordValue::Field(f)))
-                if !matches!(f.data, FieldData::Attachment(_)) =>
+                if with_attachments || !matches!(f.data, FieldData::Attachment(_)) =>
             {
                 Some(f)
             }
@@ -196,6 +336,18 @@ fn item(doc: &ItemDoc) -> ExportItem {
         fields: fields
             .into_iter()
             .map(|f| {
+                let attachment = match (&f.data, files.as_mut()) {
+                    (FieldData::Attachment(a), Some(files)) => {
+                        files.push((item_id, a.id));
+                        Some(ExportAttachment {
+                            name: a.name.clone(),
+                            size: u64::try_from(a.size).unwrap_or(0),
+                            added: a.added,
+                            sha256: hashes.get(&a.id).copied().map(hex).unwrap_or_default(),
+                        })
+                    }
+                    _ => None,
+                };
                 let (value, entries, codes) = match &f.data {
                     FieldData::Text(t) => (Some(t.clone()), None, None),
                     FieldData::Kv(list) => (
@@ -233,16 +385,25 @@ fn item(doc: &ItemDoc) -> ExportItem {
                     value,
                     entries,
                     codes,
+                    attachment,
                 }
             })
             .collect(),
     }
 }
 
+fn hex(bytes: [u8; 32]) -> String {
+    use core::fmt::Write;
+    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 /// CSV：`name,url,username,password,note,totp`，只有登录（Chrome、Safari、Bitwarden 等都能导入这些列）。
-fn csv(vaults: &[(String, Vec<ItemDoc>)]) -> Zeroizing<Vec<u8>> {
+fn csv(vaults: &Collected) -> Zeroizing<Vec<u8>> {
     let mut out = Zeroizing::new(String::from("name,url,username,password,note,totp\n"));
-    for doc in vaults.iter().flat_map(|(_, items)| items) {
+    for (_, doc) in vaults.iter().flat_map(|(_, items)| items) {
         if doc.item_type != ItemType::Login {
             continue;
         }

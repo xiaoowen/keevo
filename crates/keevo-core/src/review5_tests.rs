@@ -205,7 +205,8 @@ fn review5d_n2_own_export_preserves_structured_field_purpose() {
         ],
     )
     .unwrap();
-    let exported = crate::export::export(&v, crate::export::Format::Json, None, None).unwrap();
+    let exported =
+        crate::export::export(&v, crate::export::Format::Json, None, None, false).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&exported.bytes).unwrap();
     for f in json["vaults"][0]["items"][0]["fields"].as_array().unwrap() {
         assert_eq!(f["purpose"], "notes");
@@ -253,7 +254,8 @@ fn review5c_m2_own_export_preserves_empty_title() {
         .create_item(vault_id, ItemType::SecureNote, "", vec![])
         .unwrap();
     assert_eq!(v.item(id).unwrap().doc.overview().title, "");
-    let exported = crate::export::export(&v, crate::export::Format::Json, None, None).unwrap();
+    let exported =
+        crate::export::export(&v, crate::export::Format::Json, None, None, false).unwrap();
     let parsed = crate::import::parse(crate::import::Source::Keevo, &exported.bytes, None).unwrap();
     assert_eq!(parsed.items[0].title, "", "原样模式不能补写合法的空标题");
 }
@@ -478,7 +480,8 @@ fn review5_l6_own_export_preserves_field_labels() {
         }],
     )
     .unwrap();
-    let exported = crate::export::export(&v, crate::export::Format::Json, None, None).unwrap();
+    let exported =
+        crate::export::export(&v, crate::export::Format::Json, None, None, false).unwrap();
     let imported =
         crate::import::parse(crate::import::Source::Keevo, &exported.bytes, None).unwrap();
     assert_eq!(

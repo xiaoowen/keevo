@@ -1261,11 +1261,38 @@ impl Vault {
         let mut rows = Vec::with_capacity(items.len());
         let mut ids = Vec::with_capacity(items.len());
         let mut last = None;
-        for item in items {
+        // 随条目导入的附件（Keevo 第 2 版的加密导出文件）：与条目在同一个事务中写入
+        let mut sealed: Vec<(keevo_store::AttachmentRow, Vec<Vec<u8>>)> = Vec::new();
+        for mut item in items {
             let hlc = self.clock.next(now_ms())?;
             last = Some(hlc);
             let item_id = Id128::random()?;
             let rev_id = Id128::random()?;
+            for file in core::mem::take(&mut item.files) {
+                let Some((
+                    _,
+                    NewField {
+                        data: FieldData::Attachment(reference),
+                        ..
+                    },
+                )) = item.fields.get_mut(file.field)
+                else {
+                    return Err(CoreError::Tampered);
+                };
+                // 每个附件只封装一次：新的附件 ID 与 AK（spec/crypto.md §8.9）
+                let (row, chunks) =
+                    self.seal_attachment(vault_id, item_id, &reference.name, &file.data)?;
+                reference.id = row.id;
+                sealed.push((row, chunks));
+            }
+            // 没有内容的附件字段不能写入（引用会指向不存在的附件）
+            if item
+                .fields
+                .iter()
+                .any(|(_, f)| matches!(&f.data, FieldData::Attachment(a) if a.id == Id128::ZERO))
+            {
+                return Err(CoreError::Tampered);
+            }
             let mut extra: Vec<Edit> = item.tags.into_iter().map(Edit::AddTag).collect();
             extra.extend(tag.map(|t| Edit::AddTag(t.to_owned())));
             if item.favorite {
@@ -1291,7 +1318,11 @@ impl Vault {
         if let Some(hlc) = last {
             self.store.set_meta(META_HLC, &hlc.0.to_be_bytes())?;
         }
-        self.store.insert_revisions(&rows)?;
+        let extras = WriteExtras {
+            add_attachments: sealed.iter().map(|(r, c)| (r, c.as_slice())).collect(),
+            ..WriteExtras::default()
+        };
+        self.store.insert_revisions_with(&rows, &extras)?;
         Ok(ids)
     }
 

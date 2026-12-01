@@ -108,6 +108,199 @@ pub fn open_export(password: &str, data: &[u8]) -> Result<SecretBytes> {
     Ok(buf)
 }
 
+// ---- 第 2 版：分段的加密文件，带附件（`spec/export.md` §6）
+
+const VERSION_2: u8 = 0x02;
+const HEADER_2_LEN: usize = 8 + 1 + KdfParams::ENCODED_LEN;
+const INFO_2: &[u8] = b"keevo/v2/export";
+const KIND_MANIFEST: u8 = 0x01;
+const KIND_CHUNK: u8 = 0x02;
+/// 第 2 版中附件内容每块明文的最大长度。
+pub const EXPORT_CHUNK_LEN: usize = 64 * 1024;
+
+fn cipher_v2(password: &str, params: &KdfParams) -> Result<XChaCha20Poly1305> {
+    let normalized = normalize_password(password)?;
+    let k = params.argon2id(normalized.as_bytes())?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    hkdf_sha256(k.as_ref(), &[], INFO_2, key.as_mut())?;
+    XChaCha20Poly1305::new_from_slice(key.as_ref()).map_err(|_| CryptoError::Malformed)
+}
+
+/// 一段的 AAD：文件头 ‖ 段的种类 ‖ 序号（大端 64 位）‖ 是否是最后一段。
+fn segment_aad(header: &[u8], kind: u8, index: u64, last: bool) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(header.len().saturating_add(10));
+    aad.extend_from_slice(header);
+    aad.push(kind);
+    aad.extend_from_slice(&index.to_be_bytes());
+    aad.push(u8::from(last));
+    aad
+}
+
+/// 导出文件的版本字节；不是导出文件时为 `None`。
+#[must_use]
+pub fn export_version(data: &[u8]) -> Option<u8> {
+    data.strip_prefix(EXPORT_MAGIC)?.first().copied()
+}
+
+/// 用导出密码加密第 2 版的导出文件：一段清单（`spec/export.md` §2 的 JSON，`"version": 2`），之后是附件内容的各块。
+/// 每块 1 到 [`EXPORT_CHUNK_LEN`] 字节；块怎样对应到附件由清单决定，这里不解释。耗时约一秒（Argon2id）。
+///
+/// # Errors
+/// 口令为空或过长、清单超过 [`MAX_EXPORT_LEN`]、某一块为空或过长、随机数或 KDF 失败。
+pub fn seal_export_v2(
+    password: &str,
+    params: &KdfParams,
+    manifest: &[u8],
+    chunks: &[&[u8]],
+) -> Result<Vec<u8>> {
+    seal_export_v2_with(password, params, manifest, chunks, |_| random::array())
+}
+
+/// 用给定的 nonce 加密（`nonce(i)` 是第 i 段的 nonce；跨实现测试向量用，正式写出一律用随机 nonce）。
+pub(crate) fn seal_export_v2_with(
+    password: &str,
+    params: &KdfParams,
+    manifest: &[u8],
+    chunks: &[&[u8]],
+    mut nonce: impl FnMut(u64) -> Result<[u8; NONCE_LEN]>,
+) -> Result<Vec<u8>> {
+    if manifest.len() > MAX_EXPORT_LEN
+        || chunks
+            .iter()
+            .any(|c| c.is_empty() || c.len() > EXPORT_CHUNK_LEN)
+    {
+        return Err(CryptoError::TooLarge);
+    }
+    let mut out = Vec::with_capacity(HEADER_2_LEN);
+    out.extend_from_slice(EXPORT_MAGIC);
+    out.push(VERSION_2);
+    out.extend_from_slice(&params.encode());
+    let header = out.clone();
+    let cipher = cipher_v2(password, params)?;
+    let count = chunks.len();
+    let segments =
+        core::iter::once((KIND_MANIFEST, manifest)).chain(chunks.iter().map(|c| (KIND_CHUNK, *c)));
+    for (i, (kind, plaintext)) in segments.enumerate() {
+        let index = u64::try_from(i).map_err(|_| CryptoError::TooLarge)?;
+        let n = nonce(index)?;
+        let mut buf = Zeroizing::new(plaintext.to_vec());
+        cipher
+            .encrypt_in_place(
+                &XNonce::from(n),
+                &segment_aad(&header, kind, index, i == count),
+                &mut *buf,
+            )
+            .map_err(|_| CryptoError::TooLarge)?;
+        let len = u32::try_from(buf.len()).map_err(|_| CryptoError::TooLarge)?;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&n);
+        out.extend_from_slice(&buf);
+    }
+    Ok(out)
+}
+
+type Segments<'a> = Vec<(&'a [u8; NONCE_LEN], &'a [u8])>;
+
+/// 第 2 版的结构：文件头、KDF 参数（在本机预算之内）与各段的边界。不派生密钥、不解密。
+fn split_v2(data: &[u8]) -> Result<(KdfParams, &[u8], Segments<'_>)> {
+    let rest = data
+        .strip_prefix(EXPORT_MAGIC)
+        .ok_or(CryptoError::Malformed)?;
+    let (&version, rest) = rest.split_first().ok_or(CryptoError::Malformed)?;
+    if version != VERSION_2 {
+        return Err(CryptoError::UnsupportedVersion);
+    }
+    let (params, mut rest) = rest
+        .split_first_chunk::<{ KdfParams::ENCODED_LEN }>()
+        .ok_or(CryptoError::Malformed)?;
+    let params = KdfParams::decode(params)?;
+    if !params.within_auto_budget() {
+        return Err(CryptoError::KdfAboveMaximum);
+    }
+    let header = data.get(..HEADER_2_LEN).ok_or(CryptoError::Malformed)?;
+    // 先按长度把各段切出来（不解密）：结构不对的文件不值得做一次 Argon2id
+    let mut segments: Segments<'_> = Vec::new();
+    while !rest.is_empty() {
+        let (len, tail) = rest
+            .split_first_chunk::<4>()
+            .ok_or(CryptoError::Malformed)?;
+        let len = usize::try_from(u32::from_be_bytes(*len)).map_err(|_| CryptoError::Malformed)?;
+        let max = if segments.is_empty() {
+            MAX_EXPORT_LEN
+        } else {
+            EXPORT_CHUNK_LEN
+        };
+        let min = if segments.is_empty() { 0 } else { 1 };
+        if len < TAG_LEN.saturating_add(min) || len > max.saturating_add(TAG_LEN) {
+            return Err(CryptoError::Malformed);
+        }
+        let (nonce, tail) = tail
+            .split_first_chunk::<NONCE_LEN>()
+            .ok_or(CryptoError::Malformed)?;
+        let (body, tail) = tail.split_at_checked(len).ok_or(CryptoError::Malformed)?;
+        segments.push((nonce, body));
+        rest = tail;
+    }
+    if segments.is_empty() {
+        return Err(CryptoError::Malformed);
+    }
+    Ok((params, header, segments))
+}
+
+/// 第 2 版导出文件的结构是否完整（文件头、KDF 参数与各段的长度），不派生密钥、不解密：打开之前的全部检查。
+/// 返回段数（清单加上附件内容的块）。
+///
+/// # Errors
+/// 同 [`open_export_v2`] 在派生密钥之前的错误。
+pub fn export_v2_segments(data: &[u8]) -> Result<usize> {
+    split_v2(data).map(|(_, _, segments)| segments.len())
+}
+
+/// 第 2 版导出文件解密后的内容。
+pub struct OpenedExport {
+    /// 清单（JSON）。
+    pub manifest: SecretBytes,
+    /// 附件内容的各块，按文件中的顺序。
+    pub chunks: Vec<SecretBytes>,
+}
+
+/// 用导出密码解密第 2 版的导出文件。每一段在读入之前先检查长度：清单不超过 [`MAX_EXPORT_LEN`]，其余每段不超过
+/// [`EXPORT_CHUNK_LEN`]；段的序号、种类与"最后一段"的标记都在 AAD 中，调换、删去、截断或追加都会认证失败。
+///
+/// # Errors
+/// 同 [`open_export`]。
+pub fn open_export_v2(password: &str, data: &[u8]) -> Result<OpenedExport> {
+    let (params, header, segments) = split_v2(data)?;
+    let last = segments
+        .len()
+        .checked_sub(1)
+        .ok_or(CryptoError::Malformed)?;
+    let cipher = cipher_v2(password, &params)?;
+    let mut manifest = None;
+    let mut chunks = Vec::with_capacity(last);
+    for (i, (nonce, body)) in segments.into_iter().enumerate() {
+        let index = u64::try_from(i).map_err(|_| CryptoError::Malformed)?;
+        let kind = if i == 0 { KIND_MANIFEST } else { KIND_CHUNK };
+        let mut buf = Zeroizing::new(body.to_vec());
+        cipher
+            .decrypt_in_place(
+                &XNonce::from(*nonce),
+                &segment_aad(header, kind, index, i == last),
+                &mut *buf,
+            )
+            .map_err(|_| CryptoError::DecryptionFailed)?;
+        if i == 0 {
+            manifest = Some(buf);
+        } else {
+            chunks.push(buf);
+        }
+    }
+    Ok(OpenedExport {
+        manifest: manifest.ok_or(CryptoError::Malformed)?,
+        chunks,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -144,6 +337,148 @@ mod tests {
         assert_eq!(
             open_export("x", b"not an export").err(),
             Some(CryptoError::Malformed)
+        );
+    }
+
+    /// 第 2 版：清单与各块原样取回；任何一个字节的改动、段的调换、删去、截断与追加都被拒绝。
+    #[test]
+    fn v2_round_trip_and_tampering() {
+        let full = vec![7u8; EXPORT_CHUNK_LEN];
+        let chunks: [&[u8]; 3] = [&full, b"tail", b"x"];
+        let sealed = seal_export_v2("export password", &params(), b"{\"v\":2}", &chunks).unwrap();
+        assert_eq!(export_version(&sealed), Some(2));
+        assert_eq!(export_version(b"nope"), None);
+        let opened = open_export_v2("export password", &sealed).unwrap();
+        assert_eq!(opened.manifest.as_slice(), b"{\"v\":2}");
+        assert_eq!(
+            opened.chunks.iter().map(|c| c.len()).collect::<Vec<_>>(),
+            [EXPORT_CHUNK_LEN, 4, 1]
+        );
+        assert_eq!(opened.chunks[1].as_slice(), b"tail");
+        // 没有附件块时，清单就是最后一段
+        let alone = seal_export_v2("export password", &params(), b"{}", &[]).unwrap();
+        assert!(
+            open_export_v2("export password", &alone)
+                .unwrap()
+                .chunks
+                .is_empty()
+        );
+        // 两个版本互不相认，密钥也不同
+        assert_eq!(
+            open_export("export password", &sealed).err(),
+            Some(CryptoError::UnsupportedVersion)
+        );
+        let v1 = seal_export("export password", &params(), b"{}").unwrap();
+        assert_eq!(
+            open_export_v2("export password", &v1).err(),
+            Some(CryptoError::UnsupportedVersion)
+        );
+        assert_eq!(
+            open_export_v2("wrong password", &sealed).err(),
+            Some(CryptoError::DecryptionFailed)
+        );
+
+        // 各段在文件中的位置：长度(4) ‖ nonce(24) ‖ 密文与标签
+        let seg = |plain: usize| 4 + NONCE_LEN + plain + TAG_LEN;
+        let first = HEADER_2_LEN;
+        let second = first + seg(7);
+        let third = second + seg(EXPORT_CHUNK_LEN);
+        let fourth = third + seg(4);
+        assert_eq!(sealed.len(), fourth + seg(1));
+        for i in [
+            0,
+            8,
+            9,
+            HEADER_2_LEN - 1,
+            first,
+            first + 4,
+            first + 30,
+            second + 40,
+            sealed.len() - 1,
+        ] {
+            let mut bad = sealed.clone();
+            bad[i] ^= 1;
+            assert!(open_export_v2("export password", &bad).is_err(), "byte {i}");
+        }
+        // 截断：去掉最后一段、去掉最后一个字节
+        assert_eq!(
+            open_export_v2("export password", &sealed[..fourth]).err(),
+            Some(CryptoError::DecryptionFailed),
+            "少了最后一段：前一段不带“最后一段”的标记"
+        );
+        assert!(open_export_v2("export password", &sealed[..sealed.len() - 1]).is_err());
+        assert_eq!(
+            open_export_v2("export password", &sealed[..first]).err(),
+            Some(CryptoError::Malformed),
+            "只有文件头"
+        );
+        // 调换两段、重复一段、在末尾追加一段
+        let mut swapped = sealed[..third].to_vec();
+        swapped.extend_from_slice(&sealed[fourth..]);
+        swapped.extend_from_slice(&sealed[third..fourth]);
+        assert!(open_export_v2("export password", &swapped).is_err());
+        let mut repeated = sealed.clone();
+        repeated.extend_from_slice(&sealed[fourth..]);
+        assert!(open_export_v2("export password", &repeated).is_err());
+        // 把另一份文件（同一个密码，不同的 salt）的块拼过来
+        let other_params =
+            KdfParams::new(KdfParams::MIN_M_KIB, KdfParams::MIN_T, 1, [4; 16]).unwrap();
+        let other =
+            seal_export_v2("export password", &other_params, b"{\"v\":2}", &chunks).unwrap();
+        let mut spliced = sealed[..fourth].to_vec();
+        spliced.extend_from_slice(&other[fourth..]);
+        assert!(open_export_v2("export password", &spliced).is_err());
+    }
+
+    /// 第 2 版：长度在读入与派生密钥之前检查。
+    #[test]
+    fn v2_bounds_are_checked_before_the_kdf() {
+        let too_long = vec![0u8; EXPORT_CHUNK_LEN + 1];
+        assert_eq!(
+            seal_export_v2("pw", &params(), b"{}", &[&too_long]).err(),
+            Some(CryptoError::TooLarge)
+        );
+        assert_eq!(
+            seal_export_v2("pw", &params(), b"{}", &[b""]).err(),
+            Some(CryptoError::TooLarge)
+        );
+        let mut header = Vec::new();
+        header.extend_from_slice(EXPORT_MAGIC);
+        header.push(VERSION_2);
+        header.extend_from_slice(&params().encode());
+        let segment = |len: u32, body: usize| {
+            let mut s = len.to_be_bytes().to_vec();
+            s.extend_from_slice(&[0; NONCE_LEN]);
+            s.extend(std::iter::repeat_n(0u8, body));
+            s
+        };
+        // 块声称比上限长；块是空的；声称的长度超出文件
+        for bad in [
+            [
+                segment(16, 16),
+                segment(u32::try_from(EXPORT_CHUNK_LEN + 17).unwrap(), 0),
+            ]
+            .concat(),
+            [segment(16, 16), segment(16, 16)].concat(),
+            segment(100, 16),
+            segment(15, 15),
+        ] {
+            let mut file = header.clone();
+            file.extend_from_slice(&bad);
+            assert_eq!(
+                open_export_v2("pw", &file).err(),
+                Some(CryptoError::Malformed)
+            );
+        }
+        let expensive = KdfParams::new(KdfParams::MAX_M_KIB, KdfParams::MIN_T, 1, [3; 16]).unwrap();
+        let mut forged = Vec::new();
+        forged.extend_from_slice(EXPORT_MAGIC);
+        forged.push(VERSION_2);
+        forged.extend_from_slice(&expensive.encode());
+        forged.extend_from_slice(&segment(16, 16));
+        assert_eq!(
+            open_export_v2("pw", &forged).err(),
+            Some(CryptoError::KdfAboveMaximum)
         );
     }
 

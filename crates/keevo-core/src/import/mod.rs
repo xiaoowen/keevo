@@ -161,6 +161,28 @@ pub struct Imported {
     pub favorite: bool,
     /// 原文件中附件的个数（暂不导入）。
     pub attachments: usize,
+    /// 随条目导入的附件内容（Keevo 第 2 版的加密导出文件，`spec/export.md` §6）。
+    pub files: Vec<ImportedFile>,
+}
+
+/// 一个随条目导入的附件：`fields[field]` 是它的附件字段（引用中的 ID 在写入时才分配）。
+#[derive(Clone)]
+pub struct ImportedFile {
+    /// 附件字段在 `fields` 中的下标。
+    pub field: usize,
+    /// 内容。
+    pub data: zeroize::Zeroizing<Vec<u8>>,
+}
+
+impl core::fmt::Debug for ImportedFile {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "ImportedFile(field {}, {} bytes)",
+            self.field,
+            self.data.len()
+        )
+    }
 }
 
 impl Imported {
@@ -450,6 +472,7 @@ impl Builder {
                 tags: Vec::new(),
                 favorite: false,
                 attachments: 0,
+                files: Vec::new(),
             },
             notes: Vec::new(),
             section_index: HashMap::new(),
@@ -632,6 +655,29 @@ impl Builder {
 
     pub(crate) const fn favorite(&mut self, on: bool) {
         self.item.favorite = on;
+    }
+
+    /// 原样加入一个附件字段与它的内容（Keevo 第 2 版的加密导出文件）。引用中的 ID 在写入时分配。
+    pub(crate) fn attach(
+        &mut self,
+        section: Option<usize>,
+        label: String,
+        reference: keevo_format::AttachmentRef,
+        data: zeroize::Zeroizing<Vec<u8>>,
+    ) {
+        self.item.files.push(ImportedFile {
+            field: self.item.fields.len(),
+            data,
+        });
+        self.item.fields.push((
+            section,
+            NewField {
+                kind: FieldKind::Attachment,
+                label,
+                purpose: None,
+                data: FieldData::Attachment(reference),
+            },
+        ));
     }
 
     pub(crate) const fn attachments(&mut self, n: usize) {

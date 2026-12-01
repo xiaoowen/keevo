@@ -8,7 +8,7 @@
 
 用法：
   python3 -m venv .venv && .venv/bin/pip install --require-hashes -r spec/reference/requirements.txt
-  .venv/bin/python spec/reference/generate_vectors.py            # 写入 spec/test-vectors/crypto-v1.json、attachment-v1.json 与 export-v1.json
+  .venv/bin/python spec/reference/generate_vectors.py            # 写入 spec/test-vectors/ 下的 crypto-v1.json、attachment-v1.json、export-v1.json 与 export-v2.json
   .venv/bin/python spec/reference/generate_vectors.py --check    # 只校验已提交的文件是否一致
 
 所有输入都由固定标签确定性派生，因此输出可复现，CI 会比对生成结果。
@@ -36,6 +36,8 @@ OUTPUT = Path(__file__).resolve().parent.parent / "test-vectors" / "crypto-v1.js
 ATTACHMENT_OUTPUT = OUTPUT.parent / "attachment-v1.json"
 # spec/export.md §3 加密导出文件（2026-11-20 冻结）
 EXPORT_OUTPUT = OUTPUT.parent / "export-v1.json"
+# spec/export.md §6 加密导出文件第 2 版（带附件，草案）：单独的文件，export-v1.json 不变
+EXPORT2_OUTPUT = OUTPUT.parent / "export-v2.json"
 
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ZERO16 = bytes(16)
@@ -570,15 +572,15 @@ def attachment_vectors() -> dict:
 EXPORT_MAGIC = b"KEEVOEXP"
 
 
-def export_key(password: str, kdf: bytes) -> bytes:
-    """k = Argon2id(NFKD(导出密码), KdfParams)；key = HKDF-SHA256(k, salt = 空, info = "keevo/v1/export")。"""
+def export_key(password: str, kdf: bytes, info: bytes = b"keevo/v1/export") -> bytes:
+    """k = Argon2id(NFKD(导出密码), KdfParams)；key = HKDF-SHA256(k, salt = 空, info)。"""
     alg, m, t, p = kdf[0], *struct.unpack(">III", kdf[1:13])
     assert alg == KDF_ALG_ARGON2ID
     salt = kdf[13:29]
     pw = unicodedata.normalize("NFKD", password).encode("utf-8")
     assert pw, "口令不能为空"
     k = hash_secret_raw(pw, salt, time_cost=t, memory_cost=m, parallelism=p, hash_len=32, type=Type.ID, version=19)
-    return hkdf_sha256(k, b"", b"keevo/v1/export", 32)
+    return hkdf_sha256(k, b"", info, 32)
 
 
 def export_seal(password: str, kdf: bytes, nonce: bytes, plaintext: bytes) -> bytes:
@@ -686,6 +688,175 @@ def export_vectors() -> dict:
     }
 
 
+# ---------------------------------------------------------------- export.md §6 加密导出文件第 2 版（带附件）
+
+EXPORT2_CHUNK = 65536
+EXPORT2_MANIFEST_MAX = 256 * 1024 * 1024
+
+
+def export2_aad(header: bytes, kind: int, index: int, last: bool) -> bytes:
+    return header + bytes([kind]) + struct.pack(">Q", index) + bytes([1 if last else 0])
+
+
+def export2_seal(password: str, kdf: bytes, nonces: list[bytes], manifest: bytes, chunks: list[bytes]) -> bytes:
+    """文件头（38 字节）之后是各段：be32(密文与标签的长度) ‖ nonce(24) ‖ 密文与标签。第 0 段是清单，其余是附件内容的块。"""
+    header = EXPORT_MAGIC + b"\x02" + kdf
+    assert len(header) == 38 and len(nonces) == 1 + len(chunks)
+    assert all(1 <= len(c) <= EXPORT2_CHUNK for c in chunks)
+    key = export_key(password, kdf, b"keevo/v2/export")
+    out = header
+    for i, plaintext in enumerate([manifest, *chunks]):
+        aad = export2_aad(header, 0x01 if i == 0 else 0x02, i, i == len(chunks))
+        body = crypto_aead_xchacha20poly1305_ietf_encrypt(plaintext, aad, nonces[i], key)
+        out += struct.pack(">I", len(body)) + nonces[i] + body
+    return out
+
+
+def export2_open(password: str, data: bytes) -> tuple[bytes, list[bytes]]:
+    """读取规则（不含本机 KDF 预算）。先按长度切出各段，再逐段认证。返回（清单，各块），或抛出带错误码的 ValueError。"""
+    if not data.startswith(EXPORT_MAGIC) or len(data) < 9:
+        raise ValueError("malformed")
+    if data[8] != 0x02:
+        raise ValueError("unsupported_version")
+    if len(data) < 38:
+        raise ValueError("malformed")
+    kdf = data[9:38]
+    if kdf_validate(kdf) is not None:
+        raise ValueError("kdf_invalid")
+    header, rest, segments = data[:38], data[38:], []
+    while rest:
+        if len(rest) < 4:
+            raise ValueError("malformed")
+        (length,) = struct.unpack(">I", rest[:4])
+        first = not segments
+        if length < 16 + (0 if first else 1) or length > (EXPORT2_MANIFEST_MAX if first else EXPORT2_CHUNK) + 16:
+            raise ValueError("malformed")
+        if len(rest) < 4 + 24 + length:
+            raise ValueError("malformed")
+        segments.append((rest[4:28], rest[28:28 + length]))
+        rest = rest[28 + length:]
+    if not segments:
+        raise ValueError("malformed")
+    key = export_key(password, kdf, b"keevo/v2/export")
+    out = []
+    for i, (nonce, body) in enumerate(segments):
+        aad = export2_aad(header, 0x01 if i == 0 else 0x02, i, i == len(segments) - 1)
+        try:
+            out.append(crypto_aead_xchacha20poly1305_ietf_decrypt(body, aad, nonce, key))
+        except Exception:  # noqa: BLE001 — libsodium 的认证失败
+            raise ValueError("decryption_failed") from None
+    return out[0], out[1:]
+
+
+def export2_vectors() -> dict:
+    kdf = kdf_encode(KDF_ALG_ARGON2ID, M_MIN, T_MIN, 1, det("export2/salt", 16))
+    password = "plum orbit cactus velvet 41"
+    # 两个附件：一个跨两块（整块 + 7 字节），一个空文件（没有块）；清单按出现的顺序列出
+    big = det("export2/attachment", EXPORT2_CHUNK + 7)
+    manifest = json.dumps({"format": "keevo-export", "version": 2, "exported_at": "2026-12-01T00:00:00Z",
+                           "vaults": [{"name": "个人", "items": [{"type": "secure_note", "title": "证书", "fields": [
+                               {"kind": "multiline", "label": "正文", "purpose": "notes", "value": "见附件"},
+                               {"kind": "attachment", "label": "ca.pem", "attachment": {
+                                   "name": "ca.pem", "size": len(big), "added": 1700000000000,
+                                   "sha256": hashlib.sha256(big).hexdigest()}},
+                               {"kind": "attachment", "label": "empty.txt", "attachment": {
+                                   "name": "empty.txt", "size": 0, "added": 1700000000001,
+                                   "sha256": hashlib.sha256(b"").hexdigest()}},
+                           ]}]}]}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    chunks = [big[:EXPORT2_CHUNK], big[EXPORT2_CHUNK:]]
+    valid = []
+    for name, pw, equivalent, m, cs in [
+        ("with_attachments", password, None, manifest, chunks),
+        ("manifest_only", password, None, b"{}", []),
+        ("nfkd_password", "ｐassword ① ﬁve", "password 1 five", b"{}", [b"x"]),
+    ]:
+        nonces = [det(f"export2/{name}/nonce/{i}", 24) for i in range(1 + len(cs))]
+        data = export2_seal(pw, kdf, nonces, m, cs)
+        assert export2_open(pw, data) == (m, cs)
+        case = {"name": name, "password": pw, "kdf_params": kdf.hex(), "nonces": [n.hex() for n in nonces],
+                "key": export_key(pw, kdf, b"keevo/v2/export").hex(), "manifest": m.hex(),
+                "chunks_sha256": [hashlib.sha256(c).hexdigest() for c in cs], "chunk_lengths": [len(c) for c in cs],
+                "file_sha256": hashlib.sha256(data).hexdigest(), "file_length": len(data)}
+        # 大文件只给哈希；小文件给出全文
+        if len(data) <= 4096:
+            case["file"] = data.hex()
+            case["chunks"] = [c.hex() for c in cs]
+        if equivalent is not None:
+            assert export2_open(equivalent, data) == (m, cs)
+            case["equivalent_password"] = equivalent
+        valid.append(case)
+
+    # 反例用一个小文件：清单 + 三块
+    small_chunks = [b"first chunk", b"second", b"3"]
+    small_nonces = [det(f"export2/small/nonce/{i}", 24) for i in range(4)]
+    small_manifest = b'{"format":"keevo-export","version":2}'
+    base = export2_seal(password, kdf, small_nonces, small_manifest, small_chunks)
+    seg = lambda n: 4 + 24 + n + 16  # noqa: E731
+    offsets = [38]
+    for n in [len(small_manifest), *map(len, small_chunks)]:
+        offsets.append(offsets[-1] + seg(n))
+    assert offsets[-1] == len(base)
+    invalid = []
+
+    def bad(name: str, data: bytes, error: str, pw: str = password):
+        try:
+            export2_open(pw, data)
+        except ValueError as e:
+            assert str(e) == error, (name, str(e), error)
+        else:
+            raise AssertionError(f"{name} 应当失败")
+        invalid.append({"name": name, "password": pw, "file": data.hex(), "error": error})
+
+    def flip(i: int) -> bytes:
+        b = bytearray(base)
+        b[i] ^= 0x01
+        return bytes(b)
+
+    segs = [base[offsets[i]:offsets[i + 1]] for i in range(4)]
+    head = base[:38]
+    bad("wrong_password", base, "decryption_failed", "plum orbit cactus velvet 42")
+    bad("magic_changed", flip(0), "malformed")
+    bad("version_1", base[:8] + b"\x01" + base[9:], "unsupported_version")
+    bad("version_3", base[:8] + b"\x03" + base[9:], "unsupported_version")
+    bad("salt_changed", flip(9 + 13), "decryption_failed")
+    bad("manifest_nonce_changed", flip(offsets[0] + 4), "decryption_failed")
+    bad("manifest_ciphertext_changed", flip(offsets[0] + 28), "decryption_failed")
+    bad("chunk_ciphertext_changed", flip(offsets[2] + 28), "decryption_failed")
+    bad("last_tag_changed", flip(len(base) - 1), "decryption_failed")
+    bad("header_only", head, "malformed")
+    bad("last_segment_removed", base[:offsets[3]], "decryption_failed")
+    bad("only_manifest_left", base[:offsets[1]], "decryption_failed")
+    bad("truncated_inside_segment", base[:-1], "malformed")
+    bad("chunks_swapped", head + segs[0] + segs[2] + segs[1] + segs[3], "decryption_failed")
+    bad("chunk_repeated", base + segs[3], "decryption_failed")
+    bad("manifest_as_chunk", head + segs[0] + segs[0], "decryption_failed")
+    bad("empty_chunk", head + segs[0] + struct.pack(">I", 16) + bytes(24 + 16), "malformed")
+    bad("chunk_too_long", head + segs[0] + struct.pack(">I", EXPORT2_CHUNK + 17) + bytes(24), "malformed")
+    bad("length_past_end", head + struct.pack(">I", 1000) + bytes(24 + 16), "malformed")
+    bad("kdf_t_below_minimum", base[:9] + kdf_encode(KDF_ALG_ARGON2ID, M_MIN, T_MIN - 1, 1, det("export2/salt", 16)) + base[38:],
+        "kdf_invalid")
+    # 用第 1 版的密钥（info 不同）加密的清单不能在第 2 版中打开
+    v1_key_body = crypto_aead_xchacha20poly1305_ietf_encrypt(
+        small_manifest, export2_aad(head, 0x01, 0, True), small_nonces[0], export_key(password, kdf))
+    bad("sealed_with_v1_key", head + struct.pack(">I", len(v1_key_body)) + small_nonces[0] + v1_key_body, "decryption_failed")
+    return {
+        "spec": "spec/export.md §6",
+        "generator": "spec/reference/generate_vectors.py",
+        "note": "所有字节串均为小写十六进制。测试输入由固定标签确定性派生，不是真实口令。valid：用 password（以及 "
+                "equivalent_password）打开文件得到 manifest 与各块；写出方用 kdf_params 与 nonces（第 i 段用第 i 个）应产生"
+                "同样的文件。文件不超过 4096 字节时给出全文（file、chunks），否则只给 file_sha256、file_length 与各块的 "
+                "chunks_sha256、chunk_lengths：with_attachments 的块由清单中的附件决定，内容是 det(\"export2/attachment\", 65543)，"
+                "即 SHA-256(\"keevo-test-vector/export2/attachment/<计数>\")（计数为十进制，从 0 起）的输出依次拼接后取前 65543 字节。"
+                "invalid：读取必须失败，error 为期望的错误：malformed、unsupported_version、kdf_invalid、decryption_failed。",
+        "valid": valid,
+        "invalid": invalid,
+    }
+
+
+def build_export2() -> str:
+    return json.dumps(export2_vectors(), ensure_ascii=False, indent=2) + "\n"
+
+
 def build_export() -> str:
     return json.dumps(export_vectors(), ensure_ascii=False, indent=2) + "\n"
 
@@ -715,7 +886,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="只比对，不写入")
     args = parser.parse_args()
-    outputs = [(OUTPUT, build()), (ATTACHMENT_OUTPUT, build_attachment()), (EXPORT_OUTPUT, build_export())]
+    outputs = [(OUTPUT, build()), (ATTACHMENT_OUTPUT, build_attachment()), (EXPORT_OUTPUT, build_export()),
+               (EXPORT2_OUTPUT, build_export2())]
     if args.check:
         stale = [p for p, content in outputs if not p.exists() or p.read_text(encoding="utf-8") != content]
         for p in stale:

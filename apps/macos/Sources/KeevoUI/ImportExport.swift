@@ -268,6 +268,17 @@ struct ImportSheet: View {
                             }
                         } actions: {}
                     }
+                    if let p, p.attachments > 0 {
+                        CardRowDivider()
+                        CardRow(label: tr("附件")) {
+                            HStack(spacing: 4) {
+                                Text("\(p.attachments)").font(KV.Typography.body)
+                                Text(tr("· 随条目一起导入"))
+                                    .font(KV.Typography.footnote)
+                                    .foregroundStyle(KV.Colors.fgSecondary)
+                            }
+                        } actions: {}
+                    }
                     if let p, p.duplicates > 0 {
                         CardRowDivider()
                         CardRow(label: tr("跳过")) {
@@ -463,6 +474,16 @@ struct ExportSheet: View {
     @ViewState private var verifying = false
     @ViewState private var working = false
     @ViewState private var problem: String?
+    /// 把附件一起导出（只有加密文件可以，spec/export.md §6）。
+    @ViewState private var includeAttachments = true
+    /// 所选范围内的附件：个数、总大小、文件是否放得下。
+    @ViewState private var attachments: ExportAttachments?
+
+    /// 这次导出是否带附件。
+    private var withAttachments: Bool {
+        guard format == "keevo", includeAttachments, let a = attachments else { return false }
+        return a.count > 0 && a.fits
+    }
 
     private var passwordProblem: String? {
         guard format == "keevo" else { return nil }
@@ -493,6 +514,7 @@ struct ExportSheet: View {
                     .pickerStyle(.menu)
                     .fixedSize()
                 }
+                attachmentOption
                 if format == "keevo" {
                     LabeledInput(label: tr("导出密码"), focused: focusedField == .password) {
                         SecureField(tr("几个随机的词组成一句话"), text: $password)
@@ -522,6 +544,39 @@ struct ExportSheet: View {
         .sheet(isPresented: $verifying) {
             ExportConfirmSheet(kind: format == "keevo" ? .encrypted : .plain(csv: format == "csv")) { proof in
                 await verified(proof: proof)
+            }
+        }
+        .task(id: vaultId) {
+            attachments = try? model.vault?.exportAttachments(vaultId: vaultId.isEmpty ? nil : vaultId)
+        }
+    }
+
+    /// 所选范围内有附件时：加密文件可以带上（默认带），明文格式说明不含附件。
+    @ViewBuilder private var attachmentOption: some View {
+        if let a = attachments, a.count > 0 {
+            let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: a.bytes), countStyle: .file)
+            VStack(alignment: .leading, spacing: 4) {
+                if format == "keevo" {
+                    Toggle(tr("包含附件（{} 个，共 {}）", "\(a.count)", "\(size)"), isOn: $includeAttachments)
+                        .toggleStyle(.checkbox)
+                        .disabled(!a.fits)
+                    if !a.fits {
+                        Text(tr("附件太多，导出文件会超过 512 MB 的上限。可以按保险库分开导出，或不含附件导出。"))
+                            .font(KV.Typography.footnote)
+                            .foregroundStyle(KV.Colors.statusWarningFg)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if includeAttachments {
+                        Text(tr("带附件的文件只能由 0.1.0-alpha.3 之后的 Keevo 导入。"))
+                            .font(KV.Typography.footnote)
+                            .foregroundStyle(KV.Colors.fgSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(tr("明文格式不含附件（这个范围内有 {} 个）。要带上附件，请选 Keevo 加密文件。", "\(a.count)"))
+                        .font(KV.Typography.footnote)
+                        .foregroundStyle(KV.Colors.fgSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -566,14 +621,17 @@ struct ExportSheet: View {
 
     private func run(url: URL, password: String?) {
         guard let vault = model.vault else { return }
-        let (format, only) = (format, vaultId.isEmpty ? nil : vaultId)
+        let (format, only, withAttachments) = (format, vaultId.isEmpty ? nil : vaultId, withAttachments)
         working = true
         problem = nil
         Task {
             defer { working = false }
             do {
                 let n = try await Task.detached {
-                    try vault.exportVault(path: url.path, format: format, vaultId: only, exportPassword: password)
+                    try vault.exportVault(
+                        path: url.path, format: format, vaultId: only, exportPassword: password,
+                        includeAttachments: withAttachments
+                    )
                 }.value
                 model.showToast(tr("已导出 {} 个条目", "\(n)"))
                 dismiss()

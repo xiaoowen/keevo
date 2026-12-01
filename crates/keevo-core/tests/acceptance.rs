@@ -247,6 +247,7 @@ fn no_plaintext_secrets_on_disk() {
         keevo_core::export::Format::Keevo,
         None,
         Some("plum orbit cactus velvet 41"),
+        true,
     )
     .unwrap();
     std::fs::write(dir.join("export.keevo-export"), &*export.bytes).unwrap();
