@@ -1,12 +1,115 @@
 
 # cargo-vet imports lock
 
+[[publisher.base16ct]]
+version = "1.0.0"
+when = "2026-01-03"
+user-id = 267
+user-login = "tarcieri"
+user-name = "Tony Arcieri"
+
 [[publisher.bumpalo]]
 version = "3.20.3"
 when = "2026-05-22"
 user-id = 696
 user-login = "fitzgen"
 user-name = "Nick Fitzgerald"
+
+[[publisher.const-oid]]
+version = "0.10.3"
+when = "2026-11-10"
+trusted-publisher = "github:RustCrypto/formats"
+
+[[publisher.crypto-bigint]]
+version = "0.7.11"
+when = "2026-11-08"
+trusted-publisher = "github:RustCrypto/crypto-bigint"
+
+[[publisher.crypto-primes]]
+version = "0.7.2"
+when = "2026-06-10"
+user-id = 105941
+user-login = "fjarri"
+user-name = "Bogdan Opanchuk"
+
+[[publisher.der]]
+version = "0.8.3"
+when = "2026-10-25"
+trusted-publisher = "github:RustCrypto/formats"
+
+[[publisher.ecdsa]]
+version = "0.17.0"
+when = "2026-07-02"
+trusted-publisher = "github:RustCrypto/signatures"
+
+[[publisher.elliptic-curve]]
+version = "0.14.3"
+when = "2026-10-25"
+trusted-publisher = "github:RustCrypto/traits"
+
+[[publisher.ff]]
+version = "0.14.0"
+when = "2026-05-30"
+user-id = 1244
+user-login = "ebfull"
+user-name = "Sean Bowe"
+
+[[publisher.group]]
+version = "0.14.0"
+when = "2026-06-01"
+user-id = 1244
+user-login = "ebfull"
+user-name = "Sean Bowe"
+
+[[publisher.p256]]
+version = "0.14.0"
+when = "2026-07-03"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+
+[[publisher.pkcs8]]
+version = "0.11.0"
+when = "2026-04-27"
+trusted-publisher = "github:RustCrypto/formats"
+
+[[publisher.primefield]]
+version = "0.14.0"
+when = "2026-06-24"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+
+[[publisher.primeorder]]
+version = "0.14.0"
+when = "2026-07-03"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+
+[[publisher.rfc6979]]
+version = "0.6.0"
+when = "2026-06-30"
+trusted-publisher = "github:RustCrypto/signatures"
+
+[[publisher.rsa]]
+version = "0.10.0"
+when = "2026-11-08"
+trusted-publisher = "github:RustCrypto/RSA"
+
+[[publisher.sec1]]
+version = "0.8.1"
+when = "2026-03-31"
+trusted-publisher = "github:RustCrypto/formats"
+
+[[publisher.serdect]]
+version = "0.4.3"
+when = "2026-05-04"
+trusted-publisher = "github:RustCrypto/formats"
+
+[[publisher.signature]]
+version = "3.0.0"
+when = "2026-05-02"
+trusted-publisher = "github:RustCrypto/traits"
+
+[[publisher.spki]]
+version = "0.8.1"
+when = "2026-10-05"
+trusted-publisher = "github:RustCrypto/formats"
 
 [[publisher.unicode-normalization]]
 version = "0.1.26"
@@ -94,6 +197,11 @@ user-login = "bendk"
 version = "0.57.1"
 when = "2026-04-17"
 trusted-publisher = "github:bytecodealliance/wit-bindgen"
+
+[[publisher.wnaf]]
+version = "0.14.1"
+when = "2026-09-03"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
 
 [[audits.bytecode-alliance.wildcard-audits.bumpalo]]
 who = "Nick Fitzgerald <fitzgen@gmail.com>"
@@ -263,6 +371,12 @@ who = "Alex Crichton <alex@alexcrichton.com>"
 criteria = "safe-to-deploy"
 delta = "0.8.5 -> 0.8.9"
 notes = "No new unsafe code, just refactorings."
+
+[[audits.bytecode-alliance.audits.num-traits]]
+who = "Andrew Brown <andrew.brown@intel.com>"
+criteria = "safe-to-deploy"
+version = "0.2.19"
+notes = "As advertised: a numeric library. The only `unsafe` is from some float-to-int conversions, which seems expected."
 
 [[audits.bytecode-alliance.audits.percent-encoding]]
 who = "Alex Crichton <alex@alexcrichton.com>"
@@ -444,6 +558,15 @@ delta = "1.0.39 -> 1.0.40"
 notes = """
 The delta is just a simplification of how `tokens.extend(...)` call is made.
 Still no `unsafe` anywhere.
+"""
+aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
+
+[[audits.google.audits.rand_core]]
+who = "Lukasz Anforowicz <lukasza@chromium.org>"
+criteria = "safe-to-deploy"
+version = "0.6.4"
+notes = """
+For more detailed unsafe review notes please see https://crrev.com/c/6362797
 """
 aggregated-from = "https://chromium.googlesource.com/chromium/src/+/main/third_party/rust/chromium_crates_io/supply-chain/audits.toml?format=TEXT"
 
@@ -686,6 +809,21 @@ notes = "The addition is a safe while loop around prior behavior. I don't see an
 who = "David Cook <dcook@divviup.org>"
 criteria = "safe-to-deploy"
 version = "0.3.0"
+
+[[audits.isrg.audits.rand_core]]
+who = "David Cook <dcook@divviup.org>"
+criteria = "safe-to-deploy"
+delta = "0.6.4 -> 0.9.3"
+
+[[audits.isrg.audits.rand_core]]
+who = "J.C. Jones <jc@divviup.org>"
+criteria = "safe-to-deploy"
+delta = "0.9.3 -> 0.9.5"
+
+[[audits.isrg.audits.rand_core]]
+who = "David Cook <dcook@divviup.org>"
+criteria = "safe-to-deploy"
+delta = "0.9.5 -> 0.10.0"
 
 [[audits.isrg.audits.sha2]]
 who = "David Cook <dcook@divviup.org>"
@@ -1158,6 +1296,12 @@ who = "Alex Franchuk <afranchuk@mozilla.com>"
 criteria = "safe-to-deploy"
 delta = "5.2.0 -> 6.0.0"
 notes = "Mechanical changes replacing a macro with the inline value (and marking functions as unsafe)."
+aggregated-from = "https://raw.githubusercontent.com/mozilla/cargo-vet/main/supply-chain/audits.toml"
+
+[[audits.mozilla.audits.rand_core]]
+who = "Alex Franchuk <afranchuk@mozilla.com>"
+criteria = "safe-to-deploy"
+delta = "0.10.0 -> 0.10.1"
 aggregated-from = "https://raw.githubusercontent.com/mozilla/cargo-vet/main/supply-chain/audits.toml"
 
 [[audits.mozilla.audits.rustc_version]]

@@ -41,6 +41,11 @@
 
 - **Rust**：
   - `cargo-vet`：导入 Mozilla、Google 等机构的公开审计记录。
+  - **信任发布者**（2026-12-01，作者决定）：SSH Agent 的 ECDSA P-256 与 RSA 用到 RustCrypto 的 `p256`、`rsa` 等 20 个 crate，导入的审计都没有覆盖。没有逐个审计，而是用 `cargo vet trust` 按 crate 信任它们的发布者（RustCrypto 各仓库的 GitHub 可信发布，以及 tarcieri、ebfull、fjarri），标准为 `safe-to-deploy`，到期日 2027-06-01，记录在 `supply-chain/audits.toml`。
+    - 代价：信任期内这些发布者发布的后续版本也自动通过，不再逐个看。到期前要重新决定是续期、改为逐个审计，还是换成别的实现。
+    - 记录时核对过当时的版本：没有构建脚本、过程宏、汇编与 FFI，不访问文件、网络、进程与环境变量；`unsafe` 共 27 处，集中在 `crypto-bigint`、`der`、`elliptic-curve`、`base16ct`、`const-oid`。
+    - 信任只说明供应链，不说明密码学正确性。正确性由测试保证：ECDSA 的 RFC 6979 已知答案；RSA 与 Ed25519 的签名与 OpenSSH 用同一私钥做的签名逐字节相同；ECDSA 签名由 `ssh-keygen` 验证；Agent 经 `ssh-add`、`ssh-keygen -Y sign/verify` 的端到端测试。常数时间依赖上游，列入 M2 外部审计的范围。
+    - 只对这 20 个 crate 记录信任，不用 `--all`：现有的豁免不因此改变。
   - `cargo-deny`：许可证白名单、禁止特定 crate、限制重复依赖。
   - `cargo-audit`：RustSec 安全公告。
 - **JavaScript**：

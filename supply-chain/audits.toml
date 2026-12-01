@@ -2,3 +2,143 @@
 # cargo-vet audits file
 
 [audits]
+
+[[trusted.base16ct]]
+criteria = "safe-to-deploy"
+user-id = 267 # Tony Arcieri (tarcieri)
+start = "2022-01-13"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.const-oid]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-11-10"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.crypto-bigint]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/crypto-bigint"
+start = "2026-02-12"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.crypto-primes]]
+criteria = "safe-to-deploy"
+user-id = 105941 # Bogdan Opanchuk (fjarri)
+start = "2023-01-21"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.der]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-02-11"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.ecdsa]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/signatures"
+start = "2026-04-15"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.elliptic-curve]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-03-10"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.ff]]
+criteria = "safe-to-deploy"
+user-id = 1244 # Sean Bowe (ebfull)
+start = "2019-10-08"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.group]]
+criteria = "safe-to-deploy"
+user-id = 1244 # Sean Bowe (ebfull)
+start = "2019-10-08"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.p256]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+start = "2026-04-19"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.pkcs8]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-02-11"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.primefield]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+start = "2026-04-17"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.primeorder]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+start = "2026-04-17"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.rfc6979]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/signatures"
+start = "2026-05-06"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.rsa]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/RSA"
+start = "2026-02-27"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.sec1]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-03-10"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.serdect]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-05-04"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.signature]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/traits"
+start = "2026-05-02"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.spki]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/formats"
+start = "2026-04-04"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
+
+[[trusted.wnaf]]
+criteria = "safe-to-deploy"
+trusted-publisher = "github:RustCrypto/elliptic-curves"
+start = "2026-06-23"
+end = "2027-06-01"
+notes = "2026-12-01 作者决定信任发布者，用于 SSH Agent 的 ECDSA P-256 与 RSA（docs/governance.md §4）。记录时核对过这一版本：没有构建脚本、过程宏、汇编、FFI，不访问文件、网络、进程与环境变量。"
