@@ -67,6 +67,8 @@ scripts/package-release.sh         # 组装发布包：Keevo.app 的磁盘映像
 
 ### 在 Chrome 中试用扩展原型（只用演示数据）
 
+这是开发时的流程。日常使用时扩展内置在 Keevo.app 中，安装方法见[安装说明](docs/alpha/install.md)。
+
 1. `scripts/build-extension.sh`，然后在 `chrome://extensions` 打开开发者模式，用「加载已解压的扩展程序」选择 `apps/browser-extension/dist`。
 2. `scripts/install-native-host-dev.sh`：为本机 Chrome 安装开发版 native host 清单（`--uninstall` 卸载）。
 3. `cargo run -p keevo-service --bin keevo-dev-service`：启动开发服务，它会创建只含示例数据的演示保险库。

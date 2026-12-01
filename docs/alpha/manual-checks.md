@@ -6,7 +6,7 @@
 
 - **机器**：一台系统完整性保护开启（`csrutil status` 为 enabled）、登记了指纹的 Mac。
 - **安装包**：用打包产物 `scripts/package-macos.sh` 生成的 Keevo.app，不用开发构建。
-- **扩展**：`scripts/build-extension.sh` 生成的 `apps/browser-extension/dist`，在 Chrome 中以开发者模式加载。
+- **扩展**：`scripts/build-extension.sh` 生成的 `apps/browser-extension/dist`，在 Chrome 中以开发者模式加载。（2026-11-23 的检查按这种方式进行；0.1.0-alpha.3 起扩展内置在 Keevo.app 中，之后复查时按[安装说明](install.md)第 4 步从"设置 → 浏览器"拖入 Chrome。）
 - **记录**：每项把结果填进文末的记录表，发现的问题写清楚复现步骤。
 - **通过标准**：全部"通过"，或问题已修复后复查通过；不修复的问题写明理由。
 
