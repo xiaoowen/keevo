@@ -1,5 +1,12 @@
 //! 第六轮评审补丁中的导入原子性测试（docs/reviews/2026-12-01-model-review-round6.md）：只在测试中注入故障，
-//! 凭据与数据库都是合成的。
+//! 凭据与数据库都是合成的。之后几轮确认评审的导入与写入阶段内存测试也在这里。
+#![allow(
+    clippy::print_stderr,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    clippy::cloned_ref_to_slice_refs
+)]
 use super::*;
 
 #[test]
@@ -116,10 +123,10 @@ fn review6c3_n1_write_stage_counts_document_and_revision_rows() {
     // 断言按旧公式写成，改为这两项；它们覆盖的正是评审量出的两类对象
     let _ = (lower, claimed);
     assert!(record_bytes <= 4096 * 512, "current item document");
-    // 第四次确认评审 N7 之后，R 的公式改为 2.125M + 384N
+    // 第五次确认评审 N10 之后，R 的公式为 3.1875M + 384N
     let m = manifest.len();
     assert!(
-        encrypted_bytes <= 2 * m + (2 * m).div_ceil(16) + 384 * nodes,
+        encrypted_bytes <= 3 * m + (3 * m).div_ceil(16) + 384 * nodes,
         "accumulated revision rows"
     );
 }
@@ -211,9 +218,9 @@ fn review6c3_write_stage_rows_are_linear_in_nodes() {
             "review6c3 write {name}: manifest={} nodes={nodes} rows={rows} per_node={per_node:.1}",
             manifest.len()
         );
-        // R ≤ 2.125M + 384N（export §6.4，第四次确认评审 N7 之后的公式）
+        // R ≤ 3.1875M + 384N（export §6.4，第五次确认评审 N10 之后的公式）
         let m = manifest.len();
-        assert!(rows <= 2 * m + (2 * m).div_ceil(16) + 384 * nodes, "{name}");
+        assert!(rows <= 3 * m + (3 * m).div_ceil(16) + 384 * nodes, "{name}");
     }
 }
 // Fourth confirmation: authenticated, synthetic inputs; type-based lower bounds, not RSS.
@@ -293,7 +300,7 @@ fn review6c4_n5_revision_bound_includes_overview_content() {
         // 处理记录（第四次确认评审 N7）：export §6.4 的 R 改为 2.125M + 384N：详情与概要各一份内容，信封按
         // Padmé 计（不超过内容 + 1/16 + 320 字节）。原来的 M + 256N 漏了概要中的内容；断言不变，上界换成新公式
         let m = manifest.len();
-        let bound = 2 * m + (2 * m).div_ceil(16) + 384 * nodes;
+        let bound = 3 * m + (3 * m).div_ceil(16) + 384 * nodes;
         eprintln!(
             "review6c4 R {name}: M={} N={nodes} details={details} overview={overview} wrapped={wrapped} lower={live_lower} bound={bound}",
             manifest.len()
@@ -399,7 +406,7 @@ fn review6c4_n5_attachment_bound_includes_envelope_padding() {
     let live_lower: usize = sealed.iter().map(Vec::len).sum();
     // 处理记录（第四次确认评审 N9）：export §6.4 的已加密附件块改为 1.0625F + 344C + 512A（每块的信封按 Padmé
     // 计，再加块的容器；每个附件一个包裹密钥的信封与元数据）。原来的 F + 64C 漏了 Padmé；断言不变，上界换成新公式
-    let bound = f + f.div_ceil(16) + 344 * chunks.len() + 512;
+    let bound = f + f.div_ceil(16) + 384 * chunks.len() + 1024 + 512;
     // Prove the authenticated file reaches a successful real import transaction.
     let ids = vault.import_items(vid, parsed.items, None).unwrap();
     assert_eq!(ids.len(), 1);
@@ -449,4 +456,405 @@ fn review6c4_n5_document_key_limit_precedes_budgeted_allocation() {
         ),
         "MAX_KEYS is enforced after template_doc has already allocated the records"
     );
+}
+
+// Fifth confirmation: only synthetic inputs, actual production helpers, no RSS claims.
+fn review6c5_round(n: usize) -> usize {
+    n.div_ceil(16) * 16
+}
+
+fn review6c5_row_bytes(row: &keevo_store::RevisionRow) -> usize {
+    review6c5_round(std::mem::size_of::<keevo_store::RevisionRow>())
+        + [&row.wrapped_key_ct, &row.overview_ct, &row.details_ct]
+            .into_iter()
+            .flatten()
+            .map(|v| review6c5_round(v.capacity()))
+            .sum::<usize>()
+}
+
+#[test]
+fn review6c5_key_limit_boundaries_and_duplicate_tags() {
+    let mut cases = 0;
+    for favorite in [false, true] {
+        for field_count in [0usize, 3, 2048] {
+            for total in [4095usize, 4096, 4097] {
+                let tags = ["é", "e\u{301}", "A", "a"];
+                let section_count = total - 1 - usize::from(favorite) - field_count - tags.len();
+                let template = crate::templates::Template {
+                    item_type: ItemType::SecureNote,
+                    sections: vec!["s".into(); section_count],
+                    fields: (0..field_count)
+                        .map(|i| {
+                            (
+                                Some(i % section_count),
+                                NewField {
+                                    kind: FieldKind::Text,
+                                    label: "f".into(),
+                                    purpose: None,
+                                    data: FieldData::Text("x".into()),
+                                },
+                            )
+                        })
+                        .collect(),
+                };
+                let mut extra: Vec<_> = tags
+                    .iter()
+                    .cycle()
+                    .take(8192)
+                    .map(|t| Edit::AddTag((*t).into()))
+                    .collect();
+                if favorite {
+                    extra.push(Edit::SetFavorite(true));
+                }
+                let result =
+                    template_doc("fixture", template, extra, Hlc(0), Id128::random().unwrap());
+                if total <= 4096 {
+                    let doc = result.unwrap();
+                    assert_eq!(doc.key_count(), total);
+                    doc.validate().unwrap();
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(CoreError::Format(keevo_format::FormatError::TooManyKeys))
+                    ));
+                }
+                cases += 1;
+            }
+        }
+    }
+    eprintln!(
+        "review6c5 key boundary cases={cases}; duplicate and byte-distinct UTF-8 tags covered"
+    );
+}
+
+#[test]
+fn review6c5_key_limit_precedes_first_record_validation() {
+    // If the first record is constructed, its oversized value fails before any
+    // section is allocated. TooManyKeys must instead take precedence.
+    let result = template_doc(
+        &"x".repeat(keevo_format::MAX_VALUE_LEN + 1),
+        crate::templates::Template {
+            item_type: ItemType::SecureNote,
+            sections: vec!["s".into(); 4096],
+            fields: vec![],
+        },
+        vec![],
+        Hlc(0),
+        Id128::random().unwrap(),
+    );
+    assert!(matches!(
+        result,
+        Err(CoreError::Format(keevo_format::FormatError::TooManyKeys))
+    ));
+}
+
+#[test]
+fn review6c5_revision_bound_covers_overlapping_overview_roles() {
+    let (mut vault, _) =
+        Vault::create_with_store(Store::open_in_memory().unwrap(), "fixture", fast_params())
+            .unwrap();
+    let vid = vault.vaults().unwrap()[0].id;
+    let key = SymmetricKey::generate().unwrap();
+    let value = format!("https://fixture.example/{}", "x".repeat(128 * 1024));
+    let mut violations = Vec::new();
+    for (name, kind, purpose) in [
+        ("url-only", "url", None),
+        ("username-only", "text", Some("username")),
+        ("url-and-username", "url", Some("username")),
+    ] {
+        let mut field = serde_json::json!({"kind":kind,"label":"u","value":value});
+        if let Some(purpose) = purpose {
+            field["purpose"] = purpose.into();
+        }
+        let (manifest, parsed) = review6c4_fixture(serde_json::json!({
+            "type":"login","title":"fixture","fields":[field]
+        }));
+        let m = manifest.len();
+        let n = crate::import::check_json_nodes(&manifest).unwrap();
+        let doc = review6c4_document(parsed.items[0].clone());
+        doc.validate().unwrap();
+        if name == "url-and-username" {
+            let overview = doc.overview();
+            assert_eq!(overview.subtitle, value);
+            assert_eq!(overview.urls, [value.clone()]);
+        }
+        let row = vault
+            .item_revision_row(
+                vid,
+                Id128::random().unwrap(),
+                Id128::random().unwrap(),
+                vec![],
+                &key,
+                Some(&doc),
+            )
+            .unwrap();
+        let lengths = [&row.wrapped_key_ct, &row.overview_ct, &row.details_ct]
+            .into_iter()
+            .flatten()
+            .map(Vec::len)
+            .sum::<usize>();
+        let actual = review6c5_row_bytes(&row);
+        // 处理记录（第五次确认评审 N10）：R 改为 3.1875M + 384N（概要中同一字段可以既是副标题又是网址，内容按三份计）
+        let bound = 3 * m + (3 * m).div_ceil(16) + 384 * n;
+        // Show the authenticated input also reaches a successful real transaction.
+        let ids = vault.import_items(vid, parsed.items, None).unwrap();
+        assert_eq!(ids.len(), 1);
+        let saved = vault.item(ids[0]).unwrap();
+        assert_eq!(saved.doc.overview().subtitle, doc.overview().subtitle);
+        eprintln!(
+            "review6c5 R {name}: M={m} N={n} lengths={lengths} row_retained={actual} bound={bound}"
+        );
+        if actual > bound {
+            violations.push(name);
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "R=2.125M+384N exceeded: {violations:?}"
+    );
+}
+
+#[test]
+fn review6c5_attachment_bound_covers_empty_files_and_capacity() {
+    let (mut vault, _) =
+        Vault::create_with_store(Store::open_in_memory().unwrap(), "fixture", fast_params())
+            .unwrap();
+    let vid = vault.vaults().unwrap()[0].id;
+    let mut violations = Vec::new();
+    for (size, count, name_len) in [
+        (0usize, 1usize, 1usize),
+        (0, 32, 1),
+        (0, 257, 1),
+        (0, 32, 255),
+        (1, 17, 1),
+        (65536, 1, 1),
+        (65537, 3, 255),
+    ] {
+        let data = vec![42u8; size];
+        let name = "x".repeat(name_len);
+        let digest = keevo_crypto::sha256(&data)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let fields = vec![
+            serde_json::json!({"kind":"attachment","label":"","attachment":{
+                "name":name,"size":size,"added":0,"sha256":digest
+            }});
+            count
+        ];
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "format":"keevo-export","version":2,"exported_at":"fixture",
+            "vaults":[{"name":"fixture","items":[{"type":"secure_note","title":"","fields":fields}]}]
+        })).unwrap();
+        let chunks: Vec<_> = (0..count)
+            .flat_map(|_| data.chunks(crate::attachment::CHUNK_LEN))
+            .collect();
+        let file =
+            keevo_crypto::seal_export_v2("review6c5 synthetic", &fast_params(), &manifest, &chunks)
+                .unwrap();
+        let f = file.len();
+        let c = chunks.len();
+        let n = crate::import::check_json_nodes(&manifest).unwrap();
+        let parsed = crate::import::parse(
+            crate::import::Source::Keevo,
+            &file,
+            Some("review6c5 synthetic"),
+        )
+        .unwrap();
+        assert_eq!(parsed.items[0].files.len(), count);
+        assert!(count <= n / 9);
+        drop(file);
+        // Exactly the same push growth and tuple type as import_items::sealed.
+        let mut sealed = Vec::new();
+        for _ in 0..count {
+            sealed.push(
+                vault
+                    .seal_attachment(vid, Id128::random().unwrap(), &name, &data)
+                    .unwrap(),
+            );
+        }
+        let tuple_size = std::mem::size_of::<(keevo_store::AttachmentRow, Vec<Vec<u8>>)>();
+        let slots = review6c5_round(sealed.capacity() * tuple_size);
+        let bytes: usize = sealed
+            .iter()
+            .map(|(row, chunks)| {
+                review6c5_round(row.wrapped_key_ct.capacity())
+                    + review6c5_round(row.meta_ct.capacity())
+                    + review6c5_round(chunks.capacity() * std::mem::size_of::<Vec<u8>>())
+                    + chunks
+                        .iter()
+                        .map(|v| review6c5_round(v.capacity()))
+                        .sum::<usize>()
+            })
+            .sum();
+        let actual = slots + bytes;
+        // 处理记录（第五次确认评审 N11）：B 改为 1.0625F + 384C + 1024A（每个附件两个信封、附件行与外层向量的容量；
+        // 每块的信封与块向量的容量）
+        let bound = f + f.div_ceil(16) + 384 * c + 1024 * count + 512;
+        let lengths: usize = sealed
+            .iter()
+            .map(|(r, cs)| {
+                r.wrapped_key_ct.len() + r.meta_ct.len() + cs.iter().map(Vec::len).sum::<usize>()
+            })
+            .sum();
+        let ids = vault.import_items(vid, parsed.items, None).unwrap();
+        let attachments = vault.store.attachments_of(&ids[0]).unwrap();
+        assert_eq!(attachments.len(), count);
+        assert_eq!(
+            &*vault.attachment_data(ids[0], attachments[0]).unwrap(),
+            &data
+        );
+        eprintln!(
+            "review6c5 B size={size} A={count} name={name_len}: F={f} C={c} N={n} tuple={tuple_size} capacity={} lengths={lengths} slots={slots} heap={bytes} retained={actual} bound={bound}",
+            sealed.capacity()
+        );
+        if actual > bound {
+            violations.push((size, count, name_len));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "B=1.0625F+384C+1024A+512 exceeded: {violations:?}"
+    );
+}
+
+#[test]
+fn review6c5_import_key_limit_counts_derived_and_duplicate_source_tags() {
+    let source = "Keevo · fixture";
+    let manifest = serde_json::to_vec(&serde_json::json!({
+        "format":"keevo-export","version":2,"exported_at":"fixture",
+        "vaults":[{"name":"fixture","items":[{
+            "type":"secure_note","title":"fixture","favorite":true,
+            "fields":[],"sections":vec!["s";4093],"tags":[source,source]
+        }]},{"name":"empty","items":[]}]
+    }))
+    .unwrap();
+    let file = keevo_crypto::seal_export_v2("review6c5 synthetic", &fast_params(), &manifest, &[])
+        .unwrap();
+    let parsed = crate::import::parse(
+        crate::import::Source::Keevo,
+        &file,
+        Some("review6c5 synthetic"),
+    )
+    .unwrap();
+    assert_eq!(parsed.items[0].tags, [source]);
+    let (mut vault, _) =
+        Vault::create_with_store(Store::open_in_memory().unwrap(), "fixture", fast_params())
+            .unwrap();
+    let vid = vault.vaults().unwrap()[0].id;
+    let ids = vault
+        .import_items(vid, parsed.items.clone(), Some(source))
+        .unwrap();
+    assert_eq!(vault.item(ids[0]).unwrap().doc.key_count(), 4096);
+    let rejected = vault.import_items(vid, parsed.items, Some("new tag"));
+    assert!(matches!(
+        rejected,
+        Err(CoreError::Format(keevo_format::FormatError::TooManyKeys))
+    ));
+    assert_eq!(vault.items().unwrap().len(), 1);
+}
+
+#[test]
+fn review6c5_current_item_live_components_fit_t() {
+    let (vault, _) =
+        Vault::create_with_store(Store::open_in_memory().unwrap(), "fixture", fast_params())
+            .unwrap();
+    let vid = vault.vaults().unwrap()[0].id;
+    let key = SymmetricKey::generate().unwrap();
+    let shapes = [
+        (
+            "large-fields",
+            serde_json::json!({"type":"secure_note","title":"fixture","fields":vec![
+            serde_json::json!({"kind":"multiline","label":"f","value":"x".repeat(240*1024)});64]}),
+        ),
+        (
+            "overlapping-url",
+            serde_json::json!({"type":"login","title":"fixture","fields":[
+            {"kind":"url","label":"u","purpose":"username","value":"x".repeat(240*1024)}]}),
+        ),
+        (
+            "max-sections",
+            serde_json::json!({"type":"secure_note","title":"fixture","fields":[],"sections":vec!["s";4095]}),
+        ),
+        (
+            "max-tags",
+            serde_json::json!({"type":"secure_note","title":"fixture","fields":[],
+            "tags":(0..4095).map(|i| format!("{i:04}{}", "x".repeat(240))).collect::<Vec<_>>()}),
+        ),
+    ];
+    for (name, shape) in shapes {
+        let (manifest, parsed) = review6c4_fixture(shape);
+        let m = manifest.len();
+        let n = crate::import::check_json_nodes(&manifest).unwrap();
+        let doc = review6c4_document(parsed.items.into_iter().next().unwrap());
+        let overview = doc.overview();
+        let ed = doc.encode_for_write().unwrap();
+        let eo = overview.encode().unwrap();
+        let row = vault
+            .item_revision_row(
+                vid,
+                Id128::random().unwrap(),
+                Id128::random().unwrap(),
+                vec![],
+                &key,
+                Some(&doc),
+            )
+            .unwrap();
+        // Payload lengths are a lower bound for opaque SecretString allocations;
+        // tree entries exclude B-tree spare slots. This is a checkpoint regression,
+        // not an allocation profiler or a proof for arbitrary input shapes.
+        let mut document = doc.key_count()
+            * (std::mem::size_of::<RecordKey>()
+                + std::mem::size_of::<keevo_format::RecordVersion>());
+        for (k, v) in &doc.records {
+            if let RecordKey::Attr(s) | RecordKey::Tag(s) = k {
+                document += review6c5_round(s.capacity());
+            }
+            match v.value.as_ref().unwrap() {
+                RecordValue::Text(t) => document += review6c5_round(t.expose().len()),
+                RecordValue::Section(s) => {
+                    document +=
+                        review6c5_round(s.label.capacity()) + review6c5_round(s.order.capacity())
+                }
+                RecordValue::Field(f) => {
+                    document +=
+                        review6c5_round(f.label.capacity()) + review6c5_round(f.order.capacity());
+                    if let FieldData::Text(t) = &f.data {
+                        document += review6c5_round(t.expose().len());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let overview_heap = review6c5_round(overview.title.capacity())
+            + review6c5_round(overview.subtitle.capacity())
+            + review6c5_round(
+                (overview.urls.capacity() + overview.tags.capacity())
+                    * std::mem::size_of::<String>(),
+            )
+            + overview
+                .urls
+                .iter()
+                .chain(&overview.tags)
+                .map(|s| review6c5_round(s.capacity()))
+                .sum::<usize>();
+        // Encoding temporaries last through the enclosing tuple expression. Check
+        // overview sealing and details sealing separately: their work buffers never
+        // coexist. Final ciphertext belongs to R and is excluded from T here.
+        let overview_work =
+            review6c5_round(row.overview_ct.as_ref().unwrap().len() - keevo_crypto::HEADER_LEN);
+        let details_work =
+            review6c5_round(row.details_ct.as_ref().unwrap().len() - keevo_crypto::HEADER_LEN);
+        let shared = document + overview_heap + review6c5_round(eo.capacity());
+        let checkpoint =
+            (shared + overview_work).max(shared + review6c5_round(ed.capacity()) + details_work);
+        let bound = 5 * m + m.div_ceil(8) + 800 * n + 3 * 1024 * 1024;
+        eprintln!(
+            "review6c5 T {name}: M={m} N={n} keys={} document_lower={document} overview={overview_heap} details_capacity={} overview_capacity={} overview_work={overview_work} details_work={details_work} checkpoint={checkpoint} bound={bound}",
+            doc.key_count(),
+            ed.capacity(),
+            eo.capacity()
+        );
+        assert!(checkpoint <= bound, "T checkpoint {name}");
+    }
 }

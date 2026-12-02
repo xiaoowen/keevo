@@ -117,3 +117,27 @@ mod tests {
         assert_eq!(pad(&big).err(), Some(CryptoError::TooLarge));
     }
 }
+
+#[cfg(test)]
+mod review6c5_padding {
+    use super::*;
+
+    #[test]
+    fn review6c5_envelope_bound_all_supported_lengths() {
+        for len in 0..=MAX_PLAINTEXT_LEN {
+            let n = len + 4;
+            let padded = padded_len(n).unwrap();
+            let envelope = crate::HEADER_LEN + padded + TAG_LEN;
+            let bound = len + len.div_ceil(16) + 320;
+            assert!(
+                envelope <= bound,
+                "len={len} envelope={envelope} bound={bound}"
+            );
+            // The specification's accounting rounds each allocation to 16 bytes.
+            assert!(envelope.div_ceil(16) * 16 <= bound, "rounded len={len}");
+            if n > 256 {
+                assert!((padded - n) * 16 < n, "Padme ratio n={n}");
+            }
+        }
+    }
+}
