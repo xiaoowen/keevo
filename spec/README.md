@@ -13,9 +13,9 @@
 | [secret-refs.md](secret-refs.md)：`keevo://` 密钥引用的语法与解析 | 1.0 | **已冻结**（2026-12-02） | 单元测试（`keevo-core` 的 `secret_ref`） |
 | [cli.md](cli.md)：命令行工具与 Vault Service 的协议、终端会话授权 | 1.0 | **已冻结**（2026-12-02） | 集成测试（`keevo-service` 的 `cli`） |
 | [ssh-agent.md](ssh-agent.md)：SSH Agent 的消息、密钥、授权策略 | 1.0 | **已冻结**（2026-12-02） | Ed25519：RFC 8032 已知答案；ECDSA P-256：RFC 6979 已知答案；RSA 与 Ed25519 的签名与 `ssh-keygen -Y sign` 逐字节相同、ECDSA 由 `ssh-keygen -Y check-novalidate` 验证（`crates/keevo-ssh/tests/openssh.rs`）；与 OpenSSH 的互通测试（`ssh-add`、`ssh-keygen -Y`）；导入：`ssh-keygen` 与 `openssl` 生成的私钥（`crates/keevo-ssh/src/testdata/`） |
-| [export.md](export.md)：导出文件（Keevo 加密文件、JSON、CSV） | 2.5 | **已冻结**（第 1 版的文件格式；导出密码的强度要求不属于格式）；§6 带附件的加密文件（第 2 版）是草案，尚未冻结 | [test-vectors/export-v1.json](test-vectors/export-v1.json)（加密文件，独立实现生成）；[export-v2.json](test-vectors/export-v2.json)（第 2 版，带附件）；单元测试（`keevo-crypto` 的 `export`、`keevo-core` 的 `import`：导出后再导入）；Bitwarden 有密码保护的导出：`openssl` 与 Python 独立生成的样例（`crates/keevo-core/src/import/testdata/`） |
+| [export.md](export.md)：导出文件（Keevo 加密文件、JSON、CSV） | 3.0 | **已冻结**：第 1 版（2026-11-20）与第 2 版带附件的加密文件（§6，2026-12-02）的文件格式；导出密码的强度要求、§6.4 的资源上限不属于格式 | [test-vectors/export-v1.json](test-vectors/export-v1.json)（加密文件，独立实现生成）；[export-v2.json](test-vectors/export-v2.json)（第 2 版，带附件）；单元测试（`keevo-crypto` 的 `export`、`keevo-core` 的 `import`：导出后再导入）；Bitwarden 有密码保护的导出：`openssl` 与 Python 独立生成的样例（`crates/keevo-core/src/import/testdata/`） |
 
-2026-11-18 冻结，此前经过四轮模型评审；M1.5 新增的附件与导出文件于 2026-11-20 冻结，经第五轮评审（预审、正式评审与六次确认）；浏览器协议 v2–v4 与密钥引用、命令行、SSH Agent 三份规范于 2026-12-02 冻结，经第六轮评审（正式评审与四次确认）。报告与处理记录在 [docs/reviews/](../docs/reviews/)。
+2026-11-18 冻结，此前经过四轮模型评审；M1.5 新增的附件与导出文件于 2026-11-20 冻结，经第五轮评审（预审、正式评审与六次确认）；浏览器协议 v2–v4 与密钥引用、命令行、SSH Agent 三份规范于 2026-12-02 冻结，经第六轮评审（正式评审与四次确认）；导出文件第 2 版同日冻结，经第六轮评审（正式评审与五次确认）。报告与处理记录在 [docs/reviews/](../docs/reviews/)。
 
 ## 冻结清单
 
@@ -39,8 +39,9 @@
 | 密钥引用：语法、名称匹配、解析、连接串、生成规则与错误码 | `keevo://` 引用（secret-refs 1.0） | secret-refs §1–§6（2026-12-02） |
 | 命令行协议：握手、请求与回复、终端会话授权、错误码与退出码 | 握手中的 `"v": 1` | cli §2–§7（2026-12-02） |
 | SSH Agent：支持的消息与算法、签名方式、授权策略与它的本机记录、来源与确认、`session-bind` | OpenSSH agent 协议（Keevo 不另设版本）；本机记录种类 `ssh_agent` | ssh-agent §1–§7（2026-12-02） |
+| 导出文件第 2 版：带附件的加密文件（分段、AAD、清单的 `attachment` 成员、附件与块的对应、读入规则） | 加密文件的版本字节 `0x02`；JSON 的 `"version": 2` | export §6.1–§6.3（2026-12-02） |
 
-**不属于格式、可以随实现变化的**：KDF 的本机自动执行预算（crypto §5.3）、排序键的生成算法（vault-format §2.4）、条目类型的默认字段模板、历史保留的数值（revisions §7.2）、SAS 词表（ipc §4.2 的显示映射，单独版本化，当前为 v1）、导出密码的强度要求与估计算法（export §3）、CSV 的列与读入其他来源时的规整（export §2、§4）。
+**不属于格式、可以随实现变化的**：KDF 的本机自动执行预算（crypto §5.3）、排序键的生成算法（vault-format §2.4）、条目类型的默认字段模板、历史保留的数值（revisions §7.2）、SAS 词表（ipc §4.2 的显示映射，单独版本化，当前为 v1）、导出密码的强度要求与估计算法（export §3）、CSV 的列与读入其他来源时的规整（export §2、§4）、导出与导入的资源上限与内存预算（export §6.4）。
 
 **不在 1.0 范围内的格式**：下列格式尚未定义。将来定义时各自使用新的版本标识，不改变上表中已冻结的内容。
 
@@ -49,7 +50,6 @@
 | 同步日志段、快照、设备证书、Ed25519 签名 | 各自的格式版本；`object_type` 0x05–0x07 | M2 |
 | 保险库元数据改用记录映射 | 保险库元数据 `"v": 2` | M2 |
 | 更多推送事件（如 `items_changed`） | 新的 IPC 协议版本 | 需要时 |
-| 导出文件第 2 版（带附件） | 加密文件的版本字节 `0x02`，JSON 的 `"version": 2`（export §6，草案） | 第六轮评审的第五次确认之后 |
 
 ## 版本规则
 
