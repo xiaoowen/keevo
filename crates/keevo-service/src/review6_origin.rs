@@ -92,3 +92,62 @@ fn review6_cl2_rejects_changes_between_reads() {
     };
     assert!(!replaced.still_running(&Stable));
 }
+
+#[test]
+#[allow(clippy::if_same_then_else, clippy::arithmetic_side_effects)]
+fn review6c_l14_rechecks_every_sampled_ancestor() {
+    use std::cell::Cell;
+    struct Table {
+        changed: u32,
+        property: u8,
+        reads: Cell<u32>,
+    }
+    impl ProcessTable for Table {
+        fn info(&self, pid: u32) -> Option<ProcessInfo> {
+            if !(60..=62).contains(&pid) {
+                return None;
+            }
+            let reread = self.reads.get() >= 3;
+            self.reads.set(self.reads.get() + 1);
+            if reread && pid == self.changed && self.property == 3 {
+                return None;
+            }
+            let mutate = reread && pid == self.changed;
+            Some(ProcessInfo {
+                pid,
+                ppid: if mutate && self.property == 0 {
+                    1
+                } else if pid == 60 {
+                    1
+                } else {
+                    pid - 1
+                },
+                start_us: u64::from(pid) + u64::from(mutate && self.property == 1),
+                tty: Some(if mutate && self.property == 2 { 9 } else { 6 }),
+                name: "fixture".into(),
+                path: None,
+            })
+        }
+        fn args(&self, _: u32) -> Option<Vec<String>> {
+            None
+        }
+    }
+    for pid in 60..=62 {
+        for property in 0..4 {
+            if pid == 60 && property == 0 {
+                continue;
+            }
+            for anchor in [NoTtyAnchor::Parent, NoTtyAnchor::App] {
+                let table = Table {
+                    changed: pid,
+                    property,
+                    reads: Cell::new(0),
+                };
+                assert!(
+                    origin_of(&table, 62, anchor).is_none(),
+                    "pid={pid} property={property}"
+                );
+            }
+        }
+    }
+}

@@ -109,6 +109,7 @@ mod tests {
             pairing_name: "Chrome".into(),
             browser: "com.google.Chrome".into(),
             site: "https://github.com".into(),
+            paired_at_ms: 0,
             op,
         }
     }

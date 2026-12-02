@@ -216,3 +216,51 @@ fn review6_sr2_parser_seeded_bounded_inputs() {
         assert!(SecretRef::parse(s).is_ok());
     }
 }
+
+#[test]
+fn review6c_l10_l11_generated_targets_match_for_name_boundaries() {
+    let (mut v, vid) = fixture();
+    let names = vec![
+        "".into(),
+        "A".into(),
+        "a".into(),
+        "e\u{301}".into(),
+        "é".into(),
+        "&=?/#%".into(),
+        "x\u{0085}y".into(),
+        "x".repeat(257),
+        "?".repeat(256),
+        "0123456789abcdef0123456789abcdef".into(),
+    ];
+    let mut ids = Vec::new();
+    for (n, name) in names.iter().enumerate() {
+        ids.push(
+            v.create_item(
+                vid,
+                ItemType::SecureNote,
+                name,
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(k, label)| field(label, &format!("synthetic-{n}-{k}")))
+                    .collect(),
+            )
+            .unwrap(),
+        );
+    }
+    for id in ids {
+        let doc = v.item(id).unwrap().doc;
+        for (fid, f) in fields(&doc) {
+            let r = reference_for(&v, id, fid, None).unwrap();
+            let parsed = SecretRef::parse(&r).unwrap();
+            assert_eq!(parsed.locate_item(&v).unwrap(), id);
+            assert_eq!(
+                parsed.locate_field(&doc).unwrap().identity(),
+                Some((fid, None))
+            );
+            if let FieldData::Text(t) = &f.data {
+                assert_eq!(parsed.resolve(&v, 0).unwrap().as_str(), t.expose());
+            }
+        }
+    }
+}

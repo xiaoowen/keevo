@@ -280,12 +280,12 @@ impl VaultService {
             for output in conn.push_event(event) {
                 match output {
                     Output::Send(frame) => {
-                        if slot
-                            .stream
-                            .set_write_timeout(Some(EVENT_WRITE_TIMEOUT))
-                            .is_err()
-                            || write_socket_frame(&mut &slot.stream, &frame).is_err()
-                        {
+                        let now = std::time::Instant::now();
+                        let mut writer = DeadlineWriter {
+                            stream: &slot.stream,
+                            deadline: now.checked_add(EVENT_WRITE_TIMEOUT).unwrap_or(now),
+                        };
+                        if write_socket_frame(&mut writer, &frame).is_err() {
                             return false;
                         }
                     }
@@ -484,19 +484,16 @@ impl VaultService {
             match output {
                 Output::Send(frame) => {
                     // 配对进行中时，写入同样服从绝对截止时间（§4.2，第四轮评审 §5.2）
-                    let timeout = match conn.pairing_deadline() {
-                        Some(d) => {
-                            let left = d.saturating_duration_since(std::time::Instant::now());
-                            if left.is_zero() {
-                                return false;
-                            }
-                            Some(left)
-                        }
-                        None => Some(RESPONSE_WRITE_TIMEOUT),
+                    // 整帧的绝对期限：配对进行中时服从配对的截止时间（§4.2，第四轮评审 §5.2），否则 10 秒
+                    let now = std::time::Instant::now();
+                    let deadline = conn
+                        .pairing_deadline()
+                        .unwrap_or_else(|| now.checked_add(RESPONSE_WRITE_TIMEOUT).unwrap_or(now));
+                    let mut writer = DeadlineWriter {
+                        stream: &*stream,
+                        deadline,
                     };
-                    if stream.set_write_timeout(timeout).is_err()
-                        || write_socket_frame(stream, &frame).is_err()
-                    {
+                    if write_socket_frame(&mut writer, &frame).is_err() {
                         return false;
                     }
                 }
@@ -633,8 +630,9 @@ impl VaultService {
     /// 执行协议 v2 的写操作（`spec/ipc.md` §5.5）。更新先请用户确认，等待期间不持有任何锁；
     /// 保存成功后为这个配对记下该条目在该站点的授权（凭据本来就是扩展提供的）。
     ///
-    /// 提交点在同时持有保险库与配对的锁时：配对仍然有效、解锁代次与请求到达时相同，才写入（第六轮评审 L2）。
-    /// 等待确认期间撤销了配对，或锁定后又解锁，先前的确认都不再有效。
+    /// 提交点在同时持有保险库与配对的锁时：处理请求时的那个配对实例仍然有效（公钥与配对时间都相同）、解锁代次与
+    /// 请求到达时相同，才写入（第六轮评审 L2、确认评审 M3）。等待确认期间撤销了配对（即使随后用同一公钥重新
+    /// 配对），或锁定后又解锁，先前的确认都不再有效。
     fn write(&self, request: &WriteRequest) -> Result<String, keevo_ipc::message::ErrorCode> {
         use keevo_ipc::message::ErrorCode;
         let epoch = lock(&self.vault).unlock_epoch();
@@ -663,9 +661,12 @@ impl VaultService {
         if !vault.is_unlocked() {
             return Err(ErrorCode::Locked);
         }
+        // 配对按实例比较：同一公钥撤销后重新配对，配对时间不同，旧的请求不能提交（第六轮确认评审 M3）
         if epoch.is_none()
             || vault.unlock_epoch() != epoch
-            || Live(&mut cache).find(&request.extension_public).is_none()
+            || Live(&mut cache)
+                .find(&request.extension_public)
+                .is_none_or(|r| r.paired_at_ms != request.paired_at_ms)
         {
             return Err(ErrorCode::NotAuthorized);
         }
@@ -679,6 +680,53 @@ impl VaultService {
             .authorize(&request.extension_public, &item_id, &request.site);
         }
         Ok(item_id)
+    }
+}
+
+/// [`DeadlineWriter`] 每次写入的上限：不超过发送缓冲区的低水位（macOS 默认 2048 字节，Keevo 不改它）。
+const WRITE_CHUNK: usize = 1024;
+
+/// 按绝对截止时间写入：整帧（长度与内容）共用一个期限，到期即失败（调用方随即断开连接）。
+///
+/// 阻塞写入加 `SO_SNDTIMEO` 不够：它限制的是每一次等待，对端隔一会儿读走一点，一次 `write` 就能一直进行下去
+/// （第六轮确认评审 M5）；macOS 的 Unix socket 也不理会 `MSG_DONTWAIT`。这里先用 `poll` 等待可写，最多等到期限；
+/// 可写表示发送缓冲区至少空出了低水位，于是每次只写 [`WRITE_CHUNK`] 字节，这一次写入不必再等。`SO_SNDTIMEO`
+/// 仍设为剩余时间作为兜底。不改变文件描述符的阻塞模式：处理线程可能正阻塞在同一个 socket 的读取上。
+pub(crate) struct DeadlineWriter<'a> {
+    pub(crate) stream: &'a UnixStream,
+    pub(crate) deadline: std::time::Instant,
+}
+
+impl std::io::Write for DeadlineWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        loop {
+            let left = self
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            let timeout = Timespec {
+                tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+                tv_nsec: left.subsec_nanos().into(),
+            };
+            let mut fds = [PollFd::new(self.stream, PollFlags::OUT)];
+            match poll(&mut fds, Some(&timeout)) {
+                // 超时：回到循环开头，期限已到即失败
+                Ok(0) | Err(rustix::io::Errno::INTR) => continue,
+                Ok(_) => {}
+                Err(e) => return Err(e.into()),
+            }
+            // 可写，或对端已关闭、出错（写入随即报错）
+            self.stream.set_write_timeout(Some(left))?;
+            let chunk = buf.get(..buf.len().min(WRITE_CHUNK)).unwrap_or(buf);
+            return (&*self.stream).write(chunk);
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        (&*self.stream).flush()
     }
 }
 

@@ -1092,6 +1092,7 @@ dependencies = [
  "keevo-macos",
  "keevo-site",
  "keevo-ssh",
+ "rustix",
  "serde",
  "serde_json",
  "zeroize",

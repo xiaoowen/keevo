@@ -8,6 +8,7 @@ fn review6_login(svc: &VaultService) -> String {
             pairing_name: "fixture".into(),
             browser: "fixture".into(),
             site: "https://github.com".into(),
+            paired_at_ms: 0,
             op: WriteOp::Save {
                 title: "GitHub".into(),
                 username: "fixture-user".into(),
@@ -141,6 +142,7 @@ fn review6_ip2_revoked_pairing_cannot_commit_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
+        paired_at_ms: svc.pairings()[0].paired_at_ms,
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -174,6 +176,7 @@ fn review6_ip2_save_authorizes_only_the_new_item() {
             pairing_name: "fixture".into(),
             browser: "fixture".into(),
             site: "https://github.com".into(),
+            paired_at_ms: svc.pairings()[0].paired_at_ms,
             op: WriteOp::Save {
                 title: "github.com".into(),
                 username: "fixture-user".into(),
@@ -250,6 +253,7 @@ fn review6_ip2_relock_invalidates_pending_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
+        paired_at_ms: svc.pairings()[0].paired_at_ms,
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -269,4 +273,148 @@ fn review6_ip2_relock_invalidates_pending_update() {
         result.is_err() && value == "fixture-original",
         "relocked vault still wrote: {result:?}"
     );
+}
+
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn review6c_m2_equal_labels_do_not_disclose_usage() {
+    use keevo_ipc::message::{Call, CallResult, ServerMessage};
+    let (svc, dir) = service();
+    let ids: Vec<_> = (0..21).map(|_| review6_login(&svc)).collect();
+    let (mut client, mut socket) = pair_over_socket(&svc);
+    let ask = |c: &mut ExtensionClient, s: &mut UnixStream| {
+        match review6_call(c, s, Call::Candidates { url: "https://github.com/".into() }) {
+            ServerMessage::Ok { result: CallResult::Candidates { items, .. }, .. } => {
+                assert!(items.iter().all(|c| c.last_used.is_none()));
+                items.into_iter().map(|c| c.item_id).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let before = ask(&mut client, &mut socket);
+    let omitted = ids.iter().find(|id| !before.contains(id)).unwrap();
+    lock(&svc.vault).record_use(crate::backend::parse_id(omitted).unwrap(), 500).unwrap();
+    let after = ask(&mut client, &mut socket);
+    eprintln!("review6c M2: same order={} same membership={}", before == after,
+        before.iter().all(|id| after.contains(id)));
+    drop(socket);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(before, after, "unauthorized same-label candidates changed solely because of usage");
+}
+
+#[test]
+fn review6c_l4_failed_drop_handoff_closes_without_deadlock() {
+    let (svc, dir) = service();
+    let (_, mut peer) = pair_over_socket(&svc);
+    let slot = Arc::clone(&lock(&svc.sessions).values().next().unwrap().1);
+    let svc2 = svc.clone();
+    let slot2 = slot.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    // Force a deterministic write error on the event socket. Its read half is
+    // initially open; Drop must shut that half down too, waking the reader.
+    slot.stream.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    slot.stream.shutdown(Shutdown::Write).unwrap();
+    let t = std::thread::spawn(move || {
+        let guard = svc2.conn(&slot2);
+        slot2.pending.store(true, Ordering::SeqCst);
+        drop(guard);
+        done_tx.send(()).unwrap();
+    });
+    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    t.join().unwrap();
+    assert!(slot.conn.try_lock().is_ok(), "connection mutex was not released");
+    peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    assert!(read_socket_frame(&mut peer).is_err());
+    // The server-side read is shut down as well, not merely the failed write.
+    let mut b = [0u8; 1];
+    assert_eq!(std::io::Read::read(&mut &slot.stream, &mut b).unwrap(), 0);
+    drop(peer);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+
+#[test]
+fn review6c_m3_repairing_does_not_revive_pending_update() {
+    struct Repair(Mutex<Option<VaultService>>);
+    impl PairingPrompt for Repair {
+        fn confirm(&self, _: [u8;6], _: &str, _: &str, _:Instant)->bool { true }
+        fn confirm_update(&self, r:&WriteRequest, _:bool, _:Instant)->bool {
+            use keevo_ipc::service::PairingStore;
+            let svc = lock(&self.0).as_ref().unwrap().clone();
+            let mut record = svc.pairings().into_iter().find(|p| p.extension_public == r.extension_public).unwrap();
+            svc.revoke(&r.extension_public).unwrap();
+            // Model completion of a new user-approved pairing with the same key,
+            // through the exact durable store used by resolve_pairing.
+            record.paired_at_ms += 1;
+            record.name = "newly paired fixture".into();
+            let mut vault = lock(&svc.vault);
+            let mut cache = lock(&svc.pairings);
+            Bound { vault:&mut vault, cache:&mut cache }.save(record).unwrap();
+            true
+        }
+    }
+    let (mut svc, dir) = service();
+    let id = review6_login(&svc);
+    let (_, socket) = pair_over_socket(&svc);
+    let pk = svc.pairings()[0].extension_public;
+    let prompt = Arc::new(Repair(Mutex::new(None)));
+    svc.prompt = prompt.clone();
+    *lock(&prompt.0) = Some(svc.clone());
+    let result = svc.write(&WriteRequest { extension_public:pk, pairing_name:"fixture".into(),
+        browser:"fixture".into(), site:"https://github.com".into(), paired_at_ms: svc.pairings()[0].paired_at_ms, op:WriteOp::Update {
+            item_id:id.clone(), title:"GitHub".into(), username:"fixture-user".into(),
+            password:keevo_ipc::message::SecretText::new("synthetic replacement") } });
+    let value = CoreBackend::new(&lock(&svc.vault)).fill(&id).unwrap().password.clone();
+    *lock(&prompt.0)=None;
+    drop(socket);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(result.is_err() && value == "fixture-original", "old request committed across re-pairing: {result:?}");
+}
+
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn review6c_m5_socket_timeout_bounds_whole_frame() {
+    use std::io::{Read, Write};
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    sender.set_nonblocking(true).unwrap();
+    let mut queued = 0;
+    loop {
+        match sender.write(&[0;4096]) {
+            Ok(n) => queued += n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            other => panic!("prefill: {other:?}"),
+        }
+    }
+    sender.set_nonblocking(false).unwrap();
+    // Scale 10 seconds down to 40 ms, using the production frame writer and
+    // same set_write_timeout mechanism. Keep making partial progress.
+    // 处理记录（确认评审 M5）：生产代码改为经由 DeadlineWriter 写入，每次底层写入前按整帧的绝对期限重算剩余
+    // 时间。评审原来直接对 socket 设一次相对超时，检验的是系统机制本身，修复后不会转绿；这里改用生产代码的
+    // DeadlineWriter，断言不变。
+    let limit = Duration::from_millis(40);
+    receiver.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut received = 0;
+        while received < queued + 4 + 65519 {
+            std::thread::sleep(Duration::from_millis(4));
+            match receiver.read(&mut [0;1024]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => received += n,
+            }
+        }
+    });
+    let start = Instant::now();
+    let mut writer = DeadlineWriter {
+        stream: &sender,
+        deadline: start + limit,
+    };
+    let result = write_socket_frame(&mut writer, &vec![0;65519]);
+    let elapsed = start.elapsed();
+    drop(sender);
+    reader.join().unwrap();
+    eprintln!("review6c M5: result={result:?} elapsed={elapsed:?} configured={limit:?}");
+    assert!(result.is_err() || elapsed <= limit * 2,
+        "a progressing slow reader reset the timeout; frame completed beyond its deadline");
 }

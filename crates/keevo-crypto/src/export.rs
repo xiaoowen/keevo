@@ -505,3 +505,40 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::print_stderr)]
+mod review6c_tests {
+    use super::*;
+    #[test]
+    fn review6c_l9_chunk_limit_and_descriptor_capacity() {
+        let p = KdfParams::new(65536, 3, 1, [9; 16]).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(EXPORT_MAGIC);
+        bytes.push(VERSION_2);
+        bytes.extend_from_slice(&p.encode());
+        let mut segment = Vec::new();
+        segment.extend_from_slice(&17u32.to_be_bytes());
+        segment.extend_from_slice(&[0; NONCE_LEN + 17]);
+        // One manifest plus exactly the allowed number of chunks; no KDF needed.
+        for _ in 0..=MAX_EXPORT_CHUNKS {
+            bytes.extend_from_slice(&segment);
+        }
+        let (_, _, parts) = split_v2(&bytes).unwrap();
+        assert_eq!(parts.len(), MAX_EXPORT_CHUNKS + 1);
+        eprintln!(
+            "review6c L9: descriptors={} capacity={} allocated_bytes={}",
+            parts.len(),
+            parts.capacity(),
+            parts.capacity() * std::mem::size_of::<(&[u8; NONCE_LEN], &[u8])>()
+        );
+        drop(parts);
+        bytes.extend_from_slice(&segment);
+        assert!(matches!(split_v2(&bytes), Err(CryptoError::Malformed)));
+        // Empty password would fail at KDF setup: Malformed proves the count gate wins.
+        assert!(matches!(
+            open_export_v2("", &bytes),
+            Err(CryptoError::Malformed)
+        ));
+    }
+}

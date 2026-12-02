@@ -404,6 +404,9 @@ pub struct WriteRequest {
     pub browser: String,
     /// 规范化后的站点 `scheme://host[:port]`。保存时条目的网址就是它（不保存路径与查询）。
     pub site: String,
+    /// 处理这个请求时配对记录的配对时间：标识配对实例。撤销之后用同一公钥重新配对，配对时间不同，写入的
+    /// 提交点据此拒绝旧的请求（§5.5，第六轮确认评审 M3）。
+    pub paired_at_ms: u64,
     /// 操作。
     pub op: WriteOp,
 }
@@ -1318,7 +1321,14 @@ fn candidates_reply(
 ) -> ServerMessage {
     let mut all = backend.candidates(url);
     if !by_use {
-        all.sort_by_cached_key(|c| (c.title.to_lowercase(), c.subtitle.to_lowercase()));
+        // 末尾的条目 ID 让排序完全确定：标题与副标题相同的条目之间不保留后端按使用排好的先后（第六轮确认评审 M2）
+        all.sort_by_cached_key(|c| {
+            (
+                c.title.to_lowercase(),
+                c.subtitle.to_lowercase(),
+                c.item_id.clone(),
+            )
+        });
         all = plain(all);
     }
     // 有界返回：最多 20 个，标题与副标题截短，只用于显示（§5.2）
@@ -1383,6 +1393,7 @@ fn prepare_write(
         pairing_name: record.name.clone(),
         browser: record.browser.clone(),
         site,
+        paired_at_ms: record.paired_at_ms,
         op,
     };
     match call {

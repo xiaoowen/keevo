@@ -213,17 +213,30 @@ impl Origin {
     }
 }
 
-/// Unix socket 对端的来源（CLI 与 SSH Agent 的连接）。对端进程必须在连接建立之前就已启动：读取进程表时
-/// pid 已被另一个进程复用的情况拒绝（第六轮评审 L14）。
+/// 现在的 Unix 微秒；系统时钟早于 1970 年时为 `None`。
 #[must_use]
-pub fn peer_origin(stream: &std::os::unix::net::UnixStream, anchor: NoTtyAnchor) -> Option<Origin> {
-    let connected_us = std::time::SystemTime::now()
+pub fn now_us() -> Option<u64> {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
-        .and_then(|d| u64::try_from(d.as_micros()).ok())?;
+        .and_then(|d| u64::try_from(d.as_micros()).ok())
+}
+
+/// Unix socket 对端的来源（CLI 与 SSH Agent 的连接）。`handling_since_us` 是服务开始处理这个连接的时刻
+/// （处理线程一开始、代码签名校验之前取得）：对端进程必须在它之前就已启动，读取进程表时 pid 已被这之后启动的
+/// 另一个进程复用的情况拒绝（第六轮评审 L14）。
+///
+/// 它不是连接建立的时刻：从对端 `connect` 到服务开始处理之间的窗口仍在（第六轮确认评审 M4），`spec/cli.md` §5
+/// 如实写明。
+#[must_use]
+pub fn peer_origin(
+    stream: &std::os::unix::net::UnixStream,
+    anchor: NoTtyAnchor,
+    handling_since_us: u64,
+) -> Option<Origin> {
     let pid = keevo_macos::process::socket_peer_pid(stream).ok()?;
     let origin = origin_of(&SystemProcesses, pid, anchor)?;
-    (origin.start_us <= connected_us).then_some(origin)
+    (origin.start_us <= handling_since_us).then_some(origin)
 }
 
 #[cfg(test)]

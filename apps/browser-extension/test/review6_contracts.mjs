@@ -86,3 +86,30 @@ test('review6_ip1_without_a_floor_still_falls_back', async()=>{
   assert.equal(context.protocolVersion,3);
   assert.equal(connected,1);
 });
+
+
+test('review6c_l1_floor_is_monotonic_except_explicit_pairing', async()=>{
+  const {context}=background();
+  await context.recordVersion(3);
+  assert.equal(await context.versionFloor(),4);
+  await context.recordVersion(2,true);
+  assert.equal(await context.versionFloor(),2);
+});
+test('review6c_l5_future_intent_is_consumed_but_not_used', async()=>{
+  const {context,storage}=background();
+  storage.popupIntent.at=Date.now()+60000;
+  assert.equal(await context.takePopupIntent(),undefined);
+  assert.equal(storage.popupIntent,undefined);
+});
+test('review6c_l6_moved_anchor_does_not_fill',()=>{
+  const doc={}; const originalForm={}; const changedForm={};
+  class Input { constructor(){this.form=changedForm;this.type='password';this.isConnected=true;}
+    closest(){return null;} getRootNode(){return doc;} }
+  const anchor=new Input(); const writes=[];
+  const context=vm.createContext({HTMLInputElement:Input,ShadowRoot:class{},document:doc,
+    location:{origin:'https://fixture.test'},anchor,anchorForm:originalForm,
+    editable:()=>true,setValue:(...args)=>writes.push(args)});
+  vm.runInContext(functions('content',['formOf','fillNewPassword']),context);
+  assert.equal(context.fillNewPassword({origin:'https://fixture.test',anchored:true,password:'synthetic'}),'no_password_field');
+  assert.equal(writes.length,0);
+});

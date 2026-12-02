@@ -189,6 +189,15 @@ pub(super) fn parse(data: &[u8], password: Option<&str>) -> Result<Parsed, Impor
     let several = file.vaults.len() > 1;
     let mut out = Parsed::default();
     for vault in file.vaults {
+        // 多个保险库时每个条目带一个来源标签。它是派生的数据，会复制到每个条目：其中的保险库名截到标签的上限
+        // （256 字节），每个条目派生的字节因此有界（spec/export.md §6.4，第六轮确认评审 M1）
+        let source = several.then(|| {
+            const PREFIX: &str = "Keevo · ";
+            format!(
+                "{PREFIX}{}",
+                super::clip(&vault.name, super::MAX_TAG.saturating_sub(PREFIX.len()))
+            )
+        });
         for item in vault.items {
             // Keevo 自己的格式：原样导入（spec/export.md §2）
             let mut b = Builder::exact(item.item_type, &item.title);
@@ -266,8 +275,8 @@ pub(super) fn parse(data: &[u8], password: Option<&str>) -> Result<Parsed, Impor
             for t in &item.tags {
                 b.tag(t);
             }
-            if several {
-                b.tag(&format!("Keevo · {}", vault.name));
+            if let Some(source) = &source {
+                b.tag(source);
             }
             b.favorite(item.favorite);
             out.push(b.finish())?;

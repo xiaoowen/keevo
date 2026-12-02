@@ -20,7 +20,7 @@ use keevo_ipc::frame::{read_socket_frame, write_socket_frame};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::developer::{Developer, UnlockReason};
-use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, peer_origin};
+use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, now_us, peer_origin};
 use crate::server::PeerPolicy;
 
 /// 握手必须在这段时间内完成。
@@ -114,12 +114,16 @@ impl CliService {
 
     /// 处理一个连接。
     pub fn handle(&self, mut stream: UnixStream) {
+        // 开始处理的时刻：对端进程必须在这之前就已启动（peer_origin）
+        let Some(handling_since) = now_us() else {
+            return;
+        };
         if let PeerPolicy::CodeRequirement(req) = &self.policy
             && keevo_macos::verify_socket_peer(&stream, req) != Ok(true)
         {
             return;
         }
-        let Some(origin) = peer_origin(&stream, NoTtyAnchor::Parent) else {
+        let Some(origin) = peer_origin(&stream, NoTtyAnchor::Parent, handling_since) else {
             return;
         };
         if !self.hello(&mut stream) {

@@ -16,7 +16,7 @@ use keevo_ssh::agent::{
 use keevo_ssh::{KeyError, PrivateKey};
 
 use crate::developer::{Developer, SshRequest, UnlockReason};
-use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, peer_origin};
+use crate::origin::{NoTtyAnchor, Origin, SystemProcesses, now_us, peer_origin};
 
 /// 一把在 Agent 中可用的密钥。
 struct AgentKey {
@@ -186,7 +186,8 @@ impl SshAgent {
 
     /// 处理一个连接。
     pub fn handle(&self, mut stream: UnixStream) {
-        let origin = peer_origin(&stream, NoTtyAnchor::App);
+        // 开始处理的时刻：对端进程必须在这之前就已启动（peer_origin）
+        let origin = now_us().and_then(|since| peer_origin(&stream, NoTtyAnchor::App, since));
         let mut binds: Vec<SessionBind> = Vec::new();
         let mut forwarded = false;
         loop {

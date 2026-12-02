@@ -825,10 +825,24 @@ const armed = (menu) => waitFor(() => menu.eval(`document.body.classList.contain
   ]);
   await armed(menu);
   await shot(page, "menu-search-all");
+  const popupsBefore = new Set(
+    (await browser.send("Target.getTargets")).targetInfos.filter((x) => x.url.endsWith("/popup.html")).map((x) => x.targetId),
+  );
   const at = await center(".extra button");
   await click(page, at.x, at.y);
   await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "点击后菜单关闭");
-  assert.equal((await send({ type: "state" })).intent, "search");
+  // 后台留下意图并打开弹窗（chrome.action.openPopup）。意图依次领取、只有一个能取到（第六轮评审 L5）：打开的弹窗
+  // 可能先领走它，也可能是这里先取到。两种都对，但只能领到一次（这项测试原来依赖两边都能读到，第六轮确认处理记录）
+  const intent = (await send({ type: "state" })).intent;
+  if (intent !== "search") {
+    assert.equal(intent, undefined);
+    const opened = await waitFor(async () => {
+      const { targetInfos } = await browser.send("Target.getTargets");
+      return targetInfos.find((x) => x.url.endsWith("/popup.html") && !popupsBefore.has(x.targetId));
+    }, "领走意图的弹窗");
+    const shown = await attach(browser, opened.targetId);
+    await waitFor(() => shown.eval(`!!document.getElementById("search")`), "弹窗显示条目列表与搜索框");
+  }
   assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");
   ok("上次使用的登录排在最前并带标记；菜单中的「搜索全部条目…」关闭菜单并请弹窗打开搜索");
 }
