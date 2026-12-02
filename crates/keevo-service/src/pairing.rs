@@ -1206,3 +1206,27 @@ mod review6c3_pairing {
         take(&cache, &mut seen);
     }
 }
+#[cfg(test)]
+mod review6c4_instances {
+    #[test]
+    fn review6c4_n2_production_allocator_concurrent_unique() {
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..1024)
+                        .map(|_| super::next_instance().unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut all = std::collections::HashSet::new();
+        for worker in workers {
+            let seq = worker.join().unwrap();
+            assert!(seq.windows(2).all(|w| w[0] < w[1]));
+            for n in seq {
+                assert!(n != 0 && all.insert(n));
+            }
+        }
+        assert_eq!(all.len(), 8192);
+    }
+}

@@ -1575,3 +1575,42 @@ fn encrypt(transport: &mut Transport, message: &ServerMessage) -> Result<Vec<u8>
     let ct = transport.encrypt(&json)?;
     ControlFrame::Noise { d: b64(&ct) }.to_json()
 }
+#[cfg(test)]
+mod review6c4_pairing_exhaustion {
+    use super::*;
+    #[test]
+    fn review6c4_n2_memory_store_exhaustion_keeps_existing_record() {
+        let mut store = MemoryPairingStore {
+            instances: u64::MAX - 1,
+            ..Default::default()
+        };
+        let record = PairingRecord {
+            extension_public: [44; 32],
+            extension_origin: "fixture".into(),
+            browser: "fixture".into(),
+            name: "original".into(),
+            paired_at_ms: 0,
+            instance: 0,
+        };
+        store.save(record.clone()).unwrap();
+        assert_eq!(
+            store.find(&record.extension_public).unwrap().instance,
+            u64::MAX
+        );
+        let mut replacement = record.clone();
+        replacement.name = "replacement".into();
+        for _ in 0..3 {
+            assert!(store.save(replacement.clone()).is_err());
+            let old = store.find(&record.extension_public).unwrap();
+            assert_eq!(old.name, "original");
+            assert_eq!(old.instance, u64::MAX);
+            assert_eq!(store.instances, u64::MAX);
+        }
+        replacement.extension_public = [45; 32];
+        assert!(store.save(replacement).is_err());
+        assert_eq!(store.records.len(), 1);
+        store.revoke(&record.extension_public).unwrap();
+        assert!(store.save(record).is_err());
+        assert!(store.records.is_empty());
+    }
+}

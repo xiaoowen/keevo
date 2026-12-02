@@ -2380,6 +2380,28 @@ fn template_doc(
     hlc: Hlc,
     rev_id: Id128,
 ) -> Result<ItemDoc> {
+    // 键数在分配任何记录之前检查（vault-format §1 的 4096 个记录键；第六轮第四次确认评审 N8）：标题、每个分区、
+    // 每个字段、每个不同的标签各一个键，其他编辑至多各一个。计数只借用标签名，不复制内容
+    let tags: std::collections::BTreeSet<&str> = extra
+        .iter()
+        .filter_map(|e| match e {
+            Edit::AddTag(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    let others = extra
+        .iter()
+        .filter(|e| !matches!(e, Edit::AddTag(_)))
+        .count();
+    let keys = 1usize
+        .saturating_add(template.sections.len())
+        .saturating_add(template.fields.len())
+        .saturating_add(tags.len())
+        .saturating_add(others);
+    if keys > keevo_format::MAX_KEYS {
+        return Err(keevo_format::FormatError::TooManyKeys.into());
+    }
+    drop(tags);
     let mut doc = ItemDoc::new(template.item_type);
     doc.set(
         RecordKey::attr("title"),

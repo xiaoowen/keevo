@@ -501,3 +501,68 @@ fn review6c3_n1_transient_estimator_covers_pre_dedup_tags() {
         "final traversal plus item_transient misses live repeated-tag allocations"
     );
 }
+#[test]
+fn review6c4_n6_pre_dedup_estimate_covers_capacity_boundaries() {
+    let mut cases = 0;
+    for n in [
+        0usize, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097,
+    ] {
+        for duplicate in [false, true] {
+            for several in [false, true] {
+                let tags: Vec<String> = (0..n)
+                    .map(|i| {
+                        if duplicate {
+                            "界".repeat(85)
+                        } else {
+                            format!("{i:04}{}", "x".repeat(240))
+                        }
+                    })
+                    .collect();
+                let mut vaults = vec![serde_json::json!({"name":"v".repeat(512),"items":[{
+                    "type":"secure_note","title":"fixture","fields":[],"tags":tags,"sections":["a","b","c","d","e"]
+                }]} )];
+                if several {
+                    vaults.push(serde_json::json!({"name":"empty","items":[]}));
+                }
+                let bytes = export(1, serde_json::json!(vaults));
+                let typed: ExportFile = serde_json::from_slice(&bytes).unwrap();
+                let item = &typed.vaults[0].items[0];
+                let mut b = Builder::exact(item.item_type, &item.title);
+                let indices: Vec<Option<usize>> =
+                    item.sections.iter().map(|s| b.section(s)).collect();
+                for tag in &item.tags {
+                    b.tag(tag);
+                }
+                if several {
+                    b.tag(&format!(
+                        "Keevo · {}",
+                        crate::import::clip(
+                            &typed.vaults[0].name,
+                            crate::import::MAX_TAG - "Keevo · ".len()
+                        )
+                    ));
+                }
+                let tag_work = strings(&b.item.tags, b.item.tags.capacity())
+                    + alloc(b.item.tags.len() * std::mem::size_of::<usize>())
+                    + alloc(b.item.tags.len());
+                let lower = manifest_heap(&typed)
+                    + tag_work
+                    + strings(&b.item.sections, b.item.sections.capacity())
+                    + vec_of::<Option<usize>>(indices.capacity())
+                    + alloc(b.item.title.capacity());
+                let parsed = parse(&bytes, None).unwrap();
+                let estimate =
+                    manifest_heap(&typed) + parsed_heap(&parsed) + item_transient(&typed);
+                let budget =
+                    2 * bytes.len() + PER_NODE * crate::import::check_json_nodes(&bytes).unwrap();
+                assert!(
+                    estimate >= lower,
+                    "n={n} duplicate={duplicate} several={several}: {estimate} < {lower}"
+                );
+                assert!(lower <= budget, "actual pre-dedup lower bound exceeds S");
+                cases += 1;
+            }
+        }
+    }
+    eprintln!("review6c4 N6: {cases} shape/capacity cases passed");
+}

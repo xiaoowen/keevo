@@ -653,3 +653,197 @@ fn review6c3_m5_fallback_timeout_uses_post_poll_time() {
     assert!(elapsed >= Duration::from_millis(80));
     assert!(timeout < limit - Duration::from_millis(70));
 }
+
+#[derive(Clone, Copy, Debug)]
+enum Review6c4Step {
+    Lock,
+    Unlock,
+    Reload,
+    FailedReload,
+    Revoke,
+    Repair,
+}
+fn review6c4_steps(
+    svc: &VaultService,
+    sk: &keevo_crypto::AccountSecretKey,
+    record: &PairingRecord,
+    steps: &[Review6c4Step],
+) {
+    for step in steps {
+        match step {
+            Review6c4Step::Lock => lock(&svc.vault).lock(),
+            Review6c4Step::Unlock => lock(&svc.vault).unlock("pw", sk).unwrap(),
+            Review6c4Step::Reload => {
+                svc.load_pairings().unwrap();
+            }
+            Review6c4Step::FailedReload => {
+                assert!(svc.load_pairings().is_err());
+            }
+            Review6c4Step::Revoke => {
+                let unlocked = lock(&svc.vault).is_unlocked();
+                let result = svc.revoke(&record.extension_public);
+                assert_eq!(result.is_ok(), unlocked);
+            }
+            Review6c4Step::Repair => {
+                let mut vault = lock(&svc.vault);
+                let mut cache = lock(&svc.pairings);
+                Bound {
+                    cache: &mut cache,
+                    vault: &mut vault,
+                }
+                .save(record.clone())
+                .unwrap();
+            }
+        }
+    }
+}
+struct Review6c4Confirm {
+    callback: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    count: std::sync::atomic::AtomicUsize,
+}
+impl PairingPrompt for Review6c4Confirm {
+    fn confirm(&self, _: [u8; 6], _: &str, _: &str, _: Instant) -> bool {
+        true
+    }
+    fn confirm_update(&self, _: &WriteRequest, _: bool, _: Instant) -> bool {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        if let Some(f) = lock(&self.callback).take() {
+            f();
+        }
+        true
+    }
+}
+fn review6c4_schedules() -> Vec<Vec<Review6c4Step>> {
+    use Review6c4Step::*;
+    vec![
+        vec![],
+        vec![Lock],
+        vec![Lock, Unlock],
+        vec![Lock, Unlock, Reload],
+        vec![Reload],
+        vec![Revoke],
+        vec![Revoke, Repair],
+        vec![Repair],
+        vec![Lock, Revoke, Unlock],
+        vec![Lock, Revoke, Unlock, Repair],
+        vec![Lock, Revoke, Unlock, Reload, Repair],
+        vec![Revoke, Lock, Unlock, Repair, Reload],
+        vec![Lock, FailedReload, Unlock],
+        vec![Reload, Lock, Unlock],
+        vec![Lock, Unlock, Revoke, Repair, Reload],
+        vec![Lock, Unlock, Lock, Unlock],
+    ]
+}
+#[allow(clippy::arithmetic_side_effects)]
+fn review6c4_write_case(update: bool, in_confirmation: bool, steps: Vec<Review6c4Step>) {
+    use keevo_ipc::message::{Call, ErrorCode, SecretText};
+    let (mut svc, dir, sk) = service_with_key();
+    let sk = Arc::new(sk);
+    let item_id = update.then(|| review6_login(&svc));
+    let (mut client, socket) = pair_over_socket(&svc);
+    let record = svc.pairings()[0].clone();
+    let slot = Arc::clone(&lock(&svc.sessions).values().next().unwrap().1);
+    let call = if let Some(item_id) = &item_id {
+        Call::Update {
+            item_id: item_id.clone(),
+            url: "https://github.com/".into(),
+            password: SecretText::new("review6c4 replacement"),
+        }
+    } else {
+        Call::Save {
+            url: "https://github.com/".into(),
+            username: "fixture-user".into(),
+            password: SecretText::new("review6c4 replacement"),
+        }
+    };
+    let (_, frame) = client.request(call).unwrap();
+    let connection_owner = svc.clone();
+    let mut conn = connection_owner.conn(&slot);
+    let request = {
+        let vault = lock(&svc.vault);
+        let mut cache = lock(&svc.pairings);
+        let request = conn
+            .on_frame(&frame, &mut Live(&mut cache), &CoreBackend::new(&vault))
+            .into_iter()
+            .find_map(|o| {
+                if let Output::Write(r) = o {
+                    Some(r)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(request.unlock_epoch, vault.unlock_epoch());
+        assert_eq!(request.pairing_instance, record.instance);
+        request
+    };
+    let invalidated = !steps.is_empty();
+    let callback: Box<dyn FnOnce() + Send> = if in_confirmation {
+        let callback_sk = Arc::clone(&sk);
+        let captured = svc.clone(); // Holds original prompt, avoiding an Arc cycle.
+        let scheduled = steps.clone();
+        Box::new(move || review6c4_steps(&captured, &callback_sk, &record, &scheduled))
+    } else {
+        review6c4_steps(&svc, &sk, &record, &steps);
+        Box::new(|| {})
+    };
+    let prompt = Arc::new(Review6c4Confirm {
+        callback: Mutex::new(Some(callback)),
+        count: std::sync::atomic::AtomicUsize::new(0),
+    });
+    svc.prompt = prompt.clone();
+    let result = svc.write(&request);
+    let locked = !lock(&svc.vault).is_unlocked();
+    if invalidated {
+        assert_eq!(
+            result,
+            Err(if locked {
+                ErrorCode::Locked
+            } else {
+                ErrorCode::NotAuthorized
+            }),
+            "update={update} callback={in_confirmation} steps={steps:?}"
+        );
+    } else {
+        assert!(result.is_ok());
+    }
+    assert_eq!(prompt.count.load(Ordering::Relaxed), usize::from(update));
+    // Unlock for inspection only AFTER the commit decision; no cache reload.
+    let mut vault = lock(&svc.vault);
+    if locked {
+        vault.unlock("pw", &sk).unwrap();
+    }
+    assert_eq!(
+        vault.items().unwrap().len(),
+        usize::from(update) + usize::from(!update && !invalidated)
+    );
+    if let Some(id) = item_id {
+        let fill = CoreBackend::new(&vault).fill(&id).unwrap();
+        assert_eq!(
+            fill.password,
+            if invalidated {
+                "fixture-original"
+            } else {
+                "review6c4 replacement"
+            }
+        );
+    }
+    drop(vault);
+    drop(conn);
+    drop(socket);
+    fs::remove_dir_all(dir).unwrap();
+}
+#[test]
+fn review6c4_n4_prepared_save_and_update_schedule_matrix() {
+    for update in [false, true] {
+        for steps in review6c4_schedules() {
+            review6c4_write_case(update, false, steps);
+        }
+    }
+}
+#[test]
+fn review6c4_n4_confirmation_schedule_matrix() {
+    for steps in review6c4_schedules() {
+        review6c4_write_case(true, true, steps);
+    }
+}
