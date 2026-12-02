@@ -19,10 +19,10 @@ Keevo 不使用 Apple 开发者团队（[ADR-0003](../adr/0003-no-apple-develope
 
 发布包由本仓库的 GitHub Actions 工作流 `release.yml` 在 `v*` 标签上构建，并用 Sigstore 签名 `SHA256SUMS`。核对分两步：先确认 `SHA256SUMS` 确实来自这个工作流，再用它核对两个安装包。**只核对校验和不够**：校验和与安装包放在同一处，可以被一起替换。
 
-安装 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)（3.0 或更新版本，发布时用 3.1.4 签名并验证），例如 `brew install cosign`。在下载文件夹中运行（把 `v0.1.0-alpha.3` 换成你下载的版本）：
+安装 [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)（3.0 或更新版本，发布时用 3.1.4 签名并验证），例如 `brew install cosign`。在下载文件夹中运行（把 `v0.1.0-alpha.4` 换成你下载的版本）：
 
 ```sh
-TAG=v0.1.0-alpha.3
+TAG=v0.1.0-alpha.4
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/xiaoowen/keevo/.github/workflows/release.yml@refs/tags/$TAG" \

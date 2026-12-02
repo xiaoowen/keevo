@@ -75,7 +75,7 @@
 | M1.4 | 3 周 | SSH Agent、CLI、密钥引用 |
 | M1.5 | 3 周 | 导入导出、备份、安全中心、首次使用流程、打磨，发布 Alpha |
 
-**进度**（2026-12-01）：M1.1–M1.5 的代码与自动化测试已完成，人工检查 23 项全部通过（2026-11-23，[alpha/manual-checks.md](alpha/manual-checks.md)），Alpha 已发布（2026-11-25 起，目前 0.1.0-alpha.3，见 §8）。各节仍列出少量未完成的待办与设计稿差距。
+**进度**（2026-12-01）：M1.1–M1.5 的代码与自动化测试已完成，人工检查 23 项全部通过（2026-11-23，[alpha/manual-checks.md](alpha/manual-checks.md)），Alpha 已发布（2026-11-25 起，目前 0.1.0-alpha.4，见 §8）。各节仍列出少量未完成的待办与设计稿差距。
 
 ### 3.3 M1.1 进度
 
@@ -278,11 +278,11 @@ M1.1–M1.5 的代码与自动化测试已完成；Alpha 验收（§3.8）的 24
 | 3 | 内部安全评审 | **已完成**（2026-11-20）：第五轮评审（预审、外部模型的正式评审与六次确认，[docs/reviews/](reviews/)）覆盖附件格式（crypto §8.9、vault-format §2.5、revisions §7.3）、导出格式（export.md）、泄露检查、恢复与本机状态；发现全部处理，附件与导出文件格式已冻结。导出密码强度筛选的已知局限见 export §3 |
 | 4 | 可用性测试 | **取消（2026-11-23，作者决定）**：Alpha 不做可用性测试，§3.8"体验"一项不作为 Alpha 的验收条件。准备好的方案保留在 [alpha/usability-test.md](alpha/usability-test.md)，之后需要时可以直接使用 |
 | 5 | 各节的人工检查 | **已完成（2026-11-23）：23 项全部通过**。§3.3–§3.7 列出的人工检查与 ADR-0003 的待验证项，汇总为一份可勾选的清单：[alpha/manual-checks.md](alpha/manual-checks.md) |
-| 6 | 发布 Alpha | **已发布（2026-11-25）**：[v0.1.0-alpha.1](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.1)（预发布）；同日发布 [v0.1.0-alpha.2](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.2)，修复安装后反馈的五个问题（Touch ID 重复弹出、引导中的 Touch ID 与扩展安装、扩展连接状态、解锁后页内菜单不刷新）；2026-11-30 发布 [v0.1.0-alpha.3](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.3)：扩展内置在应用中、拖到 Chrome 安装，应用改为磁盘映像发布，扩展界面按 macOS 端改版，修复两处焦点框停在第一个按钮的问题。版本取自 Cargo 工作区（目前 0.1.0-alpha.3；应用的短版本与扩展的 `version` 去掉预发布后缀）；`scripts/package-release.sh` 组装发布包；`.github/workflows/release.yml` 在 `v*` 标签上构建、用 Sigstore 签名 `SHA256SUMS` 并创建发布草稿（仓库必须公开）；[安装说明](alpha/install.md)与[发布说明](alpha/release-notes-0.1.0-alpha.1.md)。模糊测试通过、仓库公开后推送标签 |
+| 6 | 发布 Alpha | **已发布（2026-11-25）**：[v0.1.0-alpha.1](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.1)（预发布）；同日发布 [v0.1.0-alpha.2](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.2)，修复安装后反馈的五个问题（Touch ID 重复弹出、引导中的 Touch ID 与扩展安装、扩展连接状态、解锁后页内菜单不刷新）；2026-11-30 发布 [v0.1.0-alpha.3](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.3)：扩展内置在应用中、拖到 Chrome 安装，应用改为磁盘映像发布，扩展界面按 macOS 端改版，修复两处焦点框停在第一个按钮的问题；2026-12-02 发布 [v0.1.0-alpha.4](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.4)：SSH Agent 支持 ECDSA 与 RSA，加密导出可以带附件，扩展的生成密码、相似域名提示与最近使用，第六轮评审的修复，协议 v2–v4 与导出第 2 版冻结。版本取自 Cargo 工作区（目前 0.1.0-alpha.4；应用的短版本与扩展的 `version` 去掉预发布后缀）；`scripts/package-release.sh` 组装发布包；`.github/workflows/release.yml` 在 `v*` 标签上构建、用 Sigstore 签名 `SHA256SUMS` 并创建发布草稿（仓库必须公开）；[安装说明](alpha/install.md)与[发布说明](alpha/release-notes-0.1.0-alpha.1.md)。模糊测试通过、仓库公开后推送标签 |
 
 ### 8.2 M1 遗留项
 
-2026-12-01 逐项对照代码核对的结果，都不影响已发布的 Alpha（✅ 已完成 · ☐ 未开始）。已完成的各项在 0.1.0-alpha.3 之后，尚未发布。设计稿："Keevo 扩展打磨：M1 遗留的五项"。
+2026-12-01 逐项对照代码核对的结果，都不影响已发布的 Alpha（✅ 已完成 · ☐ 未开始）。已完成的各项在 0.1.0-alpha.3 之后，随 0.1.0-alpha.4 发布。设计稿："Keevo 扩展打磨：M1 遗留的五项"。
 
 | # | 状态 | 事项 | 现状 | 安排 |
 |---|---|---|---|---|
