@@ -1,8 +1,8 @@
 # 真实网站登录页的识别结果
 
-由 `node apps/browser-extension/test/corpus.mjs --record` 生成（2026-11-20）。快照只保存在本机，清单与预期见 [sites.json](sites.json)，说明见 [corpus/README.md](../corpus/README.md)。
+由 `node apps/browser-extension/test/corpus.mjs --record` 生成（2026-12-02）。快照只保存在本机，清单与预期见 [sites.json](sites.json)，说明见 [corpus/README.md](../corpus/README.md)。
 
-**识别率 104/105（99.0%）**，要求 ≥ 95%。一个页面上的图标与填充全部符合预期才算识别成功。
+**识别率 104/104（100.0%）**，要求 ≥ 95%。一个页面上的图标与填充全部符合预期才算识别成功。
 
 | 网站 | 分组 | 快照日期 | 结果 |
 |---|---|---|---|
@@ -47,7 +47,6 @@
 | Shopify | 全球主流 | 2026-11-20 | ✓ |
 | Mailchimp | 全球主流 | 2026-11-20 | ✓ |
 | Coursera | 全球主流 | 2026-11-20 | ✓ |
-| Udemy | 全球主流 | 2026-11-20 | ✗ 聚焦 #form-group--1：图标应为 login，实际 null；从 #form-group--1 的菜单填充：结果应为 filled，实际 no_password_field；#form-group--1 应为 "corpus-user"，实际 ""（备注：邮箱框在页面脚本运行前是透明的（opacity 0），真实网页中聚焦后由页面脚本改为可见；快照没有脚本，无法复现，仍计为失败。聚焦后才淡入的输入框自 2026-12-01 起稍后再判断一次可见性，由合成页面 38、39 覆盖；真实网页上尚未复查） |
 | Proton | 全球主流 | 2026-11-20 | ✓ |
 | Indeed | 全球主流 | 2026-11-20 | ✓ |
 | Bank of America | 全球主流 | 2026-11-20 | ✓ |

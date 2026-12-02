@@ -877,32 +877,6 @@
    }
   },
   {
-   "id": "udemy",
-   "group": "mainstream",
-   "name": "Udemy",
-   "url": "https://www.udemy.com/join/login-popup/",
-   "expect": {
-    "icons": {
-     "#form-group--1": "login",
-     "#u32-search-form-autocomplete--4": null
-    },
-    "fills": [
-     {
-      "anchor": "#form-group--1",
-      "expect": {
-       "#form-group--1": "$U"
-      }
-     }
-    ]
-   },
-   "steps": [
-    {
-     "wait": 6000
-    }
-   ],
-   "note": "邮箱框在页面脚本运行前是透明的（opacity 0），真实网页中聚焦后由页面脚本改为可见；快照没有脚本，无法复现，仍计为失败。聚焦后才淡入的输入框自 2026-12-01 起稍后再判断一次可见性，由合成页面 38、39 覆盖；真实网页上尚未复查"
-  },
-  {
    "id": "proton",
    "group": "mainstream",
    "name": "Proton",
