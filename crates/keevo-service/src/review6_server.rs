@@ -634,9 +634,20 @@ fn review6c3_m5_fallback_timeout_uses_post_poll_time() {
         }
     }
     sender.set_nonblocking(false).unwrap();
+    // 100 毫秒后读空接收方。Linux 的 AF_UNIX 要等发送方占用的缓冲降到发送缓冲的四分之一以下才报告可写，
+    // 只读 64 KiB 不够（macOS 按发送缓冲的低水位判断，读一次就可写）
     let peer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
-        receiver.read(&mut [0; 65536]).unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        let mut buf = [0; 65536];
+        loop {
+            match receiver.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) => panic!("drain: {e:?}"),
+            }
+        }
         receiver
     });
     let start = Instant::now();

@@ -825,34 +825,50 @@ const armed = (menu) => waitFor(() => menu.eval(`document.body.classList.contain
   ]);
   await armed(menu);
   await shot(page, "menu-search-all");
-  const popupsBefore = new Set(
-    (await browser.send("Target.getTargets")).targetInfos.filter((x) => x.url.endsWith("/popup.html")).map((x) => x.targetId),
-  );
+  // 意图依次领取、只有一个能取到（第六轮评审 L5）：这里、点击后打开的弹窗、或者前面以标签页打开的 popup.html
+  // （每 500 毫秒查询一次 state）都可能先领走它，哪一个都对，但合计恰好一次。弹窗领到意图时在 body 上记下
+  // data-intent；弹窗默认就在列表页，不能凭"显示了搜索框"推断它领到过（第六轮第二次确认评审 N3）。
+  // review6_contracts.mjs 取出从这里到 popupsBefore 之前的辅助函数、以及从 intent 到"取走即作废"的验收，用桩运行
+  const popupPages = new Map();
+  const popupTargets = async () =>
+    (await browser.send("Target.getTargets")).targetInfos.filter((x) => x.url.endsWith("/popup.html"));
+  const popupPage = async (targetId) => {
+    if (!popupPages.has(targetId)) popupPages.set(targetId, await attach(browser, targetId));
+    return popupPages.get(targetId);
+  };
+  const popupClaims = async () => {
+    let n = 0;
+    for (const t of await popupTargets()) {
+      const marked = await (await popupPage(t.targetId)).eval(`document.body.dataset.intent ?? null`).catch(() => null);
+      if (marked === "search") n += 1;
+    }
+    return n;
+  };
+  // 已经打开的弹窗先清掉之前的标记
+  const popupsBefore = new Set();
+  for (const t of await popupTargets()) {
+    popupsBefore.add(t.targetId);
+    await (await popupPage(t.targetId)).eval(`delete document.body.dataset.intent`);
+  }
   const at = await center(".extra button");
   await click(page, at.x, at.y);
   await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "点击后菜单关闭");
-  // 后台留下意图并打开弹窗（chrome.action.openPopup）。意图依次领取、只有一个能取到（第六轮评审 L5）：打开的弹窗
-  // 可能先领走它，也可能是这里先取到。两种都对，但测试与弹窗合计恰好领到一次。弹窗领到意图时在 body 上记下
-  // data-intent；弹窗默认就在列表页，不能凭"显示了搜索框"推断它领到过（第六轮第二次确认评审 N3）
   const intent = (await send({ type: "state" })).intent;
   assert.ok(intent === "search" || intent === undefined, `意外的意图：${intent}`);
-  let claims = intent === "search" ? 1 : 0;
+  const mine = intent === "search" ? 1 : 0;
+  // 点击后打开的弹窗：等它显示出列表（至少处理过一次 state）
   const opened = await waitFor(async () => {
-    const { targetInfos } = await browser.send("Target.getTargets");
-    return targetInfos.find((x) => x.url.endsWith("/popup.html") && !popupsBefore.has(x.targetId));
+    return (await popupTargets()).find((x) => !popupsBefore.has(x.targetId));
   }, "打开的弹窗").catch(() => undefined);
   if (opened) {
-    const shown = await attach(browser, opened.targetId);
-    const popupIntent = () => shown.eval(`document.body.dataset.intent ?? null`);
-    if (claims === 0) {
-      // 弹窗应当领到：等它处理完 state
-      if (await waitFor(async () => (await popupIntent()) === "search", "弹窗领到意图").catch(() => false)) claims += 1;
-    } else {
-      // 这里已经领到：弹窗显示出列表之后，它不应也领到
-      await waitFor(() => shown.eval(`!!document.getElementById("search")`), "弹窗显示条目列表");
-      if ((await popupIntent()) === "search") claims += 1;
-    }
+    await waitFor(async () => (await popupPage(opened.targetId)).eval(`!!document.getElementById("search")`), "弹窗显示条目列表").catch(
+      () => false,
+    );
   }
+  // 这里没有领到：等某个弹窗记下标记。之后再等过一轮查询（500 毫秒），确认没有第二个弹窗也领到
+  if (mine === 0) await waitFor(async () => (await popupClaims()) > 0, "弹窗领到意图").catch(() => false);
+  await new Promise((r) => setTimeout(r, 700));
+  const claims = mine + (await popupClaims());
   assert.equal(claims, 1, "测试与弹窗合计恰好领到一次");
   assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");
   ok("上次使用的登录排在最前并带标记；菜单中的「搜索全部条目…」关闭菜单并请弹窗打开搜索");

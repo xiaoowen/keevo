@@ -164,12 +164,16 @@ test('review6c2_snow_extension_error_disconnects_and_frees_client', () => {
 });
 
 
+// 2026-12-02 CI 修复：browser.mjs 改为统计所有弹窗（含先前以标签页打开、每 500 毫秒查询 state 的 popup.html）的领取，
+// 计数移到辅助函数 popupClaims 中。这里同时取出辅助函数与验收两段，仍运行 browser.mjs 的原文；等待改为立即返回
 function review6c3BrowserAcceptance(testIntent, popupIntent) {
   const text = fs.readFileSync(new URL('./browser.mjs', import.meta.url), 'utf8');
-  const start = text.indexOf('  const intent = (await send({ type: "state" })).intent;');
+  const helpersStart = text.indexOf('  const popupPages = new Map();');
+  const helpersEnd = text.indexOf('  const popupsBefore = new Set();', helpersStart);
+  const start = text.indexOf('  const intent = (await send({ type: "state" })).intent;', helpersEnd);
   const endText = '  assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");';
   const end = text.indexOf(endText, start);
-  assert.ok(start >= 0 && end > start);
+  assert.ok(helpersStart >= 0 && helpersEnd > helpersStart && start > helpersEnd && end > start);
   let calls = 0;
   const context = vm.createContext({
     assert,
@@ -178,8 +182,10 @@ function review6c3BrowserAcceptance(testIntent, popupIntent) {
     browser:{send:async()=>({targetInfos:[{targetId:'new',url:'chrome-extension://fixture/popup.html'}]})},
     attach:async()=>({eval:async expr=>expr.includes('dataset.intent') ? popupIntent : true}),
     waitFor:async fn=>{const result=await fn();assert.ok(result);return result;},
+    setTimeout:resolve=>resolve(),
   });
-  return vm.runInContext(`(async()=>{${text.slice(start,end+endText.length)}})()`,context);
+  const code = text.slice(helpersStart,helpersEnd) + text.slice(start,end+endText.length);
+  return vm.runInContext(`(async()=>{${code}})()`,context);
 }
 
 test('review6c3_n3_claim_truth_table_uses_real_acceptance', async()=>{
