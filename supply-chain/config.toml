@@ -20,10 +20,6 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/audits.toml"
 
 [[exemptions.aead]]
-version = "0.4.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.aead]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
@@ -111,14 +107,6 @@ criteria = "safe-to-deploy"
 version = "1.0.5"
 criteria = "safe-to-deploy"
 
-[[exemptions.chacha20]]
-version = "0.9.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.chacha20poly1305]]
-version = "0.9.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.chacha20poly1305]]
 version = "0.11.0"
 criteria = "safe-to-deploy"
@@ -160,10 +148,6 @@ version = "0.2.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-common]]
-version = "0.1.7"
-criteria = "safe-to-deploy"
-
-[[exemptions.crypto-common]]
 version = "0.2.2"
 criteria = "safe-to-deploy"
 
@@ -179,12 +163,12 @@ criteria = "safe-to-deploy"
 version = "4.1.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.curve25519-dalek-derive]]
-version = "0.1.0"
+[[exemptions.curve25519-dalek]]
+version = "5.1.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.digest]]
-version = "0.9.0"
+[[exemptions.curve25519-dalek-derive]]
+version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.digest]]
@@ -217,10 +201,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.fs-err]]
 version = "3.3.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.generic-array]]
-version = "0.14.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.getrandom]]
@@ -356,10 +336,6 @@ version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.poly1305]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.poly1305]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
 
@@ -452,7 +428,7 @@ version = "0.3.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.snow]]
-version = "0.10.0"
+version = "0.10.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.sqlite-wasm-rs]]
@@ -529,10 +505,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.url]]
 version = "2.5.9"
-criteria = "safe-to-deploy"
-
-[[exemptions.version_check]]
-version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen]]
