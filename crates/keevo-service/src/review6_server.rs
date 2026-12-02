@@ -1,4 +1,10 @@
 // 第六轮评审补丁中的服务端测试（docs/reviews/2026-12-01-model-review-round6.md），由 server.rs 的测试模块 include!。
+/// 现在的解锁代次。放在函数里取：在写请求的字面量里直接 `lock(&svc.vault)`，锁守卫会活到整条语句结束，
+/// 确认回调再拿保险库的锁就会死锁。
+fn review6_epoch(svc: &VaultService) -> Option<u64> {
+    lock(&svc.vault).unlock_epoch()
+}
+
 fn review6_login(svc: &VaultService) -> String {
     let mut vault = lock(&svc.vault);
     crate::write::apply(
@@ -9,6 +15,7 @@ fn review6_login(svc: &VaultService) -> String {
             browser: "fixture".into(),
             site: "https://github.com".into(),
             pairing_instance: 0,
+            unlock_epoch: None,
             op: WriteOp::Save {
                 title: "GitHub".into(),
                 username: "fixture-user".into(),
@@ -142,7 +149,7 @@ fn review6_ip2_revoked_pairing_cannot_commit_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
-        pairing_instance: svc.pairings()[0].instance,
+        pairing_instance: svc.pairings()[0].instance, unlock_epoch: review6_epoch(&svc),
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -176,7 +183,7 @@ fn review6_ip2_save_authorizes_only_the_new_item() {
             pairing_name: "fixture".into(),
             browser: "fixture".into(),
             site: "https://github.com".into(),
-            pairing_instance: svc.pairings()[0].instance,
+            pairing_instance: svc.pairings()[0].instance, unlock_epoch: review6_epoch(&svc),
             op: WriteOp::Save {
                 title: "github.com".into(),
                 username: "fixture-user".into(),
@@ -253,7 +260,7 @@ fn review6_ip2_relock_invalidates_pending_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
-        pairing_instance: svc.pairings()[0].instance,
+        pairing_instance: svc.pairings()[0].instance, unlock_epoch: review6_epoch(&svc),
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -362,7 +369,7 @@ fn review6c_m3_repairing_does_not_revive_pending_update() {
     svc.prompt = prompt.clone();
     *lock(&prompt.0) = Some(svc.clone());
     let result = svc.write(&WriteRequest { extension_public:pk, pairing_name:"fixture".into(),
-        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, op:WriteOp::Update {
+        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, unlock_epoch: review6_epoch(&svc), op:WriteOp::Update {
             item_id:id.clone(), title:"GitHub".into(), username:"fixture-user".into(),
             password:keevo_ipc::message::SecretText::new("synthetic replacement") } });
     let value = CoreBackend::new(&lock(&svc.vault)).fill(&id).unwrap().password.clone();
@@ -450,7 +457,7 @@ fn review6c2_m3_repeated_wall_clock_does_not_revive_update() {
     svc.prompt = prompt.clone();
     *lock(&prompt.0) = Some(svc.clone());
     let result = svc.write(&WriteRequest { extension_public:pk, pairing_name:"fixture".into(),
-        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, op:WriteOp::Update {
+        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, unlock_epoch: review6_epoch(&svc), op:WriteOp::Update {
             item_id:id.clone(), title:"GitHub".into(), username:"fixture-user".into(),
             password:keevo_ipc::message::SecretText::new("synthetic replacement") } });
     let value = CoreBackend::new(&lock(&svc.vault)).fill(&id).unwrap().password.clone();
@@ -528,4 +535,121 @@ fn review6c2_m5_production_time_limits() {
         assert!(result.is_err());
         assert!(elapsed <= limit + Duration::from_millis(500));
     }
+}
+
+// Produce the request with the real Noise state machine, then schedule a lock/unlock
+// at handle's boundary between on_frame and emit. No native UI or real credential.
+fn review6c3_prepared_save_across_unlock(
+    reload: bool,
+) -> (Result<String, keevo_ipc::message::ErrorCode>, usize) {
+    use keevo_ipc::message::{Call, SecretText};
+    let (svc, dir, sk) = service_with_key();
+    let (mut client, socket) = pair_over_socket(&svc);
+    let slot = Arc::clone(&lock(&svc.sessions).values().next().unwrap().1);
+    let (_, frame) = client
+        .request(Call::Save {
+            url: "https://fixture.example/".into(),
+            username: "fixture".into(),
+            password: SecretText::new("review6c3 synthetic"),
+        })
+        .unwrap();
+    let mut conn = svc.conn(&slot);
+    let request = {
+        let vault = lock(&svc.vault);
+        let mut cache = lock(&svc.pairings);
+        let outputs = conn.on_frame(&frame, &mut Live(&mut cache), &CoreBackend::new(&vault));
+        outputs
+            .into_iter()
+            .find_map(|o| match o {
+                Output::Write(r) => Some(r),
+                _ => None,
+            })
+            .unwrap()
+    };
+    {
+        let mut vault = lock(&svc.vault);
+        vault.lock();
+        vault.unlock("pw", &sk).unwrap();
+    }
+    // FFI unlock releases the vault mutex before after_unlock -> load_pairings.
+    // This is a valid pause there; the ordinary reload control must reject the request.
+    if reload {
+        svc.load_pairings().unwrap();
+    }
+    let result = svc.write(&request);
+    let count = lock(&svc.vault).items().unwrap().len();
+    drop(conn);
+    drop(socket);
+    fs::remove_dir_all(dir).unwrap();
+    (result, count)
+}
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn review6c3_n2_old_save_cannot_cross_unlock_before_reload() {
+    let (result, count) = review6c3_prepared_save_across_unlock(false);
+    eprintln!("review6c3 N2 before reload: result={result:?} items={count}");
+    assert!(
+        result.is_err() && count == 0,
+        "a pre-lock request committed in the unlock-to-reload window"
+    );
+}
+
+#[test]
+fn review6c3_n2_old_save_rejected_after_reload() {
+    let (result, count) = review6c3_prepared_save_across_unlock(true);
+    assert!(result.is_err() && count == 0);
+}
+
+#[test]
+fn review6c3_m5_expired_deadline_writes_nothing() {
+    use std::io::{Read, Write};
+    let (sender, mut receiver) = UnixStream::pair().unwrap();
+    let mut writer = DeadlineWriter {
+        stream: &sender,
+        deadline: Instant::now() - Duration::from_millis(1),
+    };
+    assert_eq!(
+        writer.write(b"fixture").unwrap_err().kind(),
+        std::io::ErrorKind::TimedOut
+    );
+    receiver.set_nonblocking(true).unwrap();
+    assert_eq!(
+        receiver.read(&mut [0; 8]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+#[allow(clippy::print_stderr, clippy::unused_io_amount)]
+fn review6c3_m5_fallback_timeout_uses_post_poll_time() {
+    use std::io::{Read, Write};
+    let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+    sender.set_nonblocking(true).unwrap();
+    loop {
+        match sender.write(&[0; 4096]) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            other => panic!("prefill: {other:?}"),
+        }
+    }
+    sender.set_nonblocking(false).unwrap();
+    let peer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        receiver.read(&mut [0; 65536]).unwrap();
+        receiver
+    });
+    let start = Instant::now();
+    let limit = Duration::from_millis(500);
+    let mut writer = DeadlineWriter {
+        stream: &sender,
+        deadline: start + limit,
+    };
+    assert_eq!(writer.write(b"x").unwrap(), 1);
+    let elapsed = start.elapsed();
+    let timeout = sender.write_timeout().unwrap().unwrap();
+    let _receiver = peer.join().unwrap();
+    eprintln!("review6c3 M5: elapsed={elapsed:?} SO_SNDTIMEO={timeout:?}");
+    assert!(elapsed >= Duration::from_millis(80));
+    assert!(timeout < limit - Duration::from_millis(70));
 }

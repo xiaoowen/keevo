@@ -2017,3 +2017,28 @@ fn review6c2_snow_ik_errors_discard_both_handshakes() {
         Err(crate::IpcError::InvalidState)
     ));
 }
+
+#[test]
+fn review6c3_n2_memory_store_scope_and_replacements() {
+    let make = || crate::service::PairingRecord {
+        extension_public: [36; 32],
+        extension_origin: ORIGIN.into(),
+        browser: "fixture".into(),
+        name: "fixture".into(),
+        paired_at_ms: 1,
+        instance: u64::MAX,
+    };
+    let mut first = MemoryPairingStore::default();
+    let mut other = MemoryPairingStore::default();
+    first.save(make()).unwrap();
+    let old = first.find(&[36; 32]).unwrap().instance;
+    for _ in 0..256 {
+        let previous = first.find(&[36; 32]).unwrap().instance;
+        first.revoke(&[36; 32]).unwrap();
+        first.save(make()).unwrap();
+        assert!(first.find(&[36; 32]).unwrap().instance > previous);
+    }
+    other.save(make()).unwrap();
+    // Document the actual scope: separate fixture stores are independent namespaces.
+    assert_eq!(other.find(&[36; 32]).unwrap().instance, old);
+}

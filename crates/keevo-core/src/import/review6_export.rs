@@ -143,16 +143,21 @@ fn parsed_heap(parsed: &Parsed) -> usize {
             .sum::<usize>()
 }
 
-/// 构造一个条目期间的临时空间，按最大的那个条目计（条目逐个构造，构造完即释放）：标签去重的下标与标记、字段
-/// 排序的缓冲（按整个向量计，比标准库的稳定排序实际用的多）、备注说明（每条固定文字，至多 6 条）。规整模式的
-/// 分区名映射有上限（200 个、每个 200 字节），Keevo 自己的格式走原样模式，不用它。
-fn item_transient(parsed: &Parsed) -> usize {
-    parsed
-        .items
+/// 构造一个条目期间的临时空间，按最大的那个条目计（条目逐个构造，构造完即释放）。按**去重之前**的形状计算
+/// （第三次确认评审 N6）：原样模式先把全部标签（含重复）各复制一份放进构建器，向量按倍数增长；`finish` 去重时
+/// 每个标签一个下标与一个标记；原样模式的分区下标表（每个分区一个 `Option<usize>`）；字段排序的缓冲（按整个
+/// 字段向量计，比标准库的稳定排序实际用的多）；说明（固定文字，至多 6 条）。
+fn item_transient(file: &ExportFile) -> usize {
+    file.vaults
         .iter()
+        .flat_map(|v| &v.items)
         .map(|i| {
-            alloc(i.tags.len() * std::mem::size_of::<usize>())
-                + alloc(i.tags.len())
+            let tags = i.tags.len();
+            vec_of::<String>(2 * tags)
+                + i.tags.iter().map(|t| alloc(t.len())).sum::<usize>()
+                + alloc(tags * std::mem::size_of::<usize>())
+                + alloc(tags)
+                + vec_of::<Option<usize>>(i.sections.len())
                 + vec_of::<(Option<usize>, NewField)>(i.fields.len())
                 + 6 * 256
         })
@@ -169,7 +174,7 @@ fn check_budget(name: &str, manifest: &[u8], file: Option<(&[u8], &str)>) -> f64
         Some((bytes, password)) => parse(bytes, Some(password)).unwrap(),
         None => parse(manifest, None).unwrap(),
     };
-    let heap = manifest_heap(&typed) + parsed_heap(&parsed) + item_transient(&parsed);
+    let heap = manifest_heap(&typed) + parsed_heap(&parsed) + item_transient(&typed);
     let budget = 2 * manifest.len() + PER_NODE * nodes;
     let per_node = heap.saturating_sub(2 * manifest.len()) as f64 / nodes as f64;
     eprintln!(
@@ -396,4 +401,103 @@ fn review6c2_exact_tags_dedup_keeps_first_in_order() {
         b.tag(t);
     }
     assert_eq!(b.finish().tags, ["b", "a"]);
+}
+
+// Third confirmation: deterministic differential cases against the old HashSet rule.
+#[test]
+fn review6c3_n1_tag_dedup_matches_previous_semantics() {
+    use std::collections::HashSet;
+    let pool: Vec<String> = (0..130)
+        .map(|n| format!("tag-{n}"))
+        .chain([
+            String::new(),
+            " ".into(),
+            " tag-1 ".into(),
+            "界".repeat(100),
+            format!("{}a", "x".repeat(256)),
+            format!("{}b", "x".repeat(256)),
+        ])
+        .collect();
+    let mut seed = 0x6c3_u64;
+    for exact in [false, true] {
+        for case in 0..512 {
+            let make = || {
+                if exact {
+                    Builder::exact(ItemType::SecureNote, "t")
+                } else {
+                    Builder::new(ItemType::SecureNote, "t")
+                }
+            };
+            let mut actual = make();
+            let mut old = make();
+            let mut seen = HashSet::new();
+            for i in 0..(case % 257) {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let idx = if case % 3 == 0 {
+                    i % pool.len()
+                } else {
+                    (seed as usize) % pool.len()
+                };
+                let raw = &pool[idx];
+                actual.tag(raw);
+                let tag = old.name(raw, crate::import::MAX_TAG);
+                if tag.is_empty() || seen.contains(&tag) {
+                    continue;
+                }
+                if !exact && old.item.tags.len() >= crate::import::MAX_TAGS {
+                    old.dropped_tags = old.dropped_tags.saturating_add(1);
+                    continue;
+                }
+                seen.insert(tag.clone());
+                old.item.tags.push(tag);
+            }
+            assert_eq!(actual.clipped, old.clipped);
+            assert_eq!(actual.dropped_tags, old.dropped_tags);
+            let actual = actual.finish();
+            let old = old.finish();
+            assert_eq!(actual.tags, old.tags, "exact={exact} case={case}");
+            assert_eq!(format!("{:?}", actual.fields), format!("{:?}", old.fields));
+        }
+    }
+}
+
+#[test]
+fn review6c3_n1_transient_estimator_covers_pre_dedup_tags() {
+    let bytes = export(
+        2,
+        serde_json::json!([{"name":"fixture","items":[{
+            "type":"secure_note","title":"fixture","fields":[],"tags":vec!["x".repeat(256);4096]
+        }]}]),
+    );
+    let typed: ExportFile = serde_json::from_slice(&bytes).unwrap();
+    let item = &typed.vaults[0].items[0];
+    let mut b = Builder::exact(item.item_type, &item.title);
+    for t in &item.tags {
+        b.tag(t);
+    }
+    // At entry to dedup_keep_first: every repeated string is still allocated.
+    let tag_work = strings(&b.item.tags, b.item.tags.capacity())
+        + alloc(b.item.tags.len() * std::mem::size_of::<usize>())
+        + alloc(b.item.tags.len());
+    let lower = manifest_heap(&typed) + tag_work;
+    let params = keevo_crypto::KdfParams::new(65536, 3, 1, [33; 16]).unwrap();
+    let file = keevo_crypto::seal_export_v2("review6c3 synthetic", &params, &bytes, &[]).unwrap();
+    let parsed = parse(&file, Some("review6c3 synthetic")).unwrap();
+    assert_eq!(parsed.items[0].tags.len(), 1);
+    // 处理记录（第三次确认评审 N6）：估算改为按去重之前的形状计，参数随之改为清单的解析结构；断言不变
+    let estimate = manifest_heap(&typed) + parsed_heap(&parsed) + item_transient(&typed);
+    let budget = 2 * bytes.len() + PER_NODE * crate::import::check_json_nodes(&bytes).unwrap();
+    assert!(
+        estimate <= budget && lower <= budget,
+        "This does not demonstrate exceeding S"
+    );
+    eprintln!(
+        "review6c3 N1: before={} after={} estimate={estimate} live_lower={lower} S={budget}",
+        b.item.tags.len(),
+        parsed.items[0].tags.len()
+    );
+    assert!(
+        estimate >= lower,
+        "final traversal plus item_transient misses live repeated-tag allocations"
+    );
 }

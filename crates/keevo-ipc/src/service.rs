@@ -89,8 +89,8 @@ pub struct PairingRecord {
     pub name: String,
     /// 配对时间（Unix 毫秒），只用于显示。
     pub paired_at_ms: u64,
-    /// 配对实例的编号：记录进入内存时（解锁后读入，或新的配对保存成功）由存储分配，这次运行中不会重复，不写入
-    /// 数据库。撤销之后用同一公钥重新配对是新的实例。写操作的提交点按它判断请求是否仍属于同一个配对（§5.5，
+    /// 配对实例的编号：记录进入内存时（解锁后读入，或新的配对保存成功）由存储分配，不写入数据库。在同一个存储中
+    /// 不会重复（编号用尽时存储拒绝保存）；正式实现（`keevo-service`）在整个进程中不会重复。撤销之后用同一公钥重新配对是新的实例。写操作的提交点按它判断请求是否仍属于同一个配对（§5.5，
     /// 第六轮第二次确认评审 N2：配对时间取自墙钟，可能重复，不能当作实例标识）。新的配对传 0，由存储分配。
     pub instance: u64,
 }
@@ -217,7 +217,7 @@ impl Attention {
 #[derive(Debug, Default)]
 pub struct MemoryPairingStore {
     records: Vec<PairingRecord>,
-    /// 上一个分配的配对实例编号。
+    /// 上一个分配的配对实例编号。只在这个存储对象中不重复（测试与开发服务用），用尽时拒绝保存。
     instances: u64,
     /// 已允许搜索的 `(配对, 解锁代次)`。
     search: Vec<([u8; 32], u64)>,
@@ -246,7 +246,10 @@ impl PairingStore for MemoryPairingStore {
     }
 
     fn save(&mut self, mut record: PairingRecord) -> std::io::Result<()> {
-        self.instances = self.instances.saturating_add(1);
+        self.instances = self
+            .instances
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("配对实例编号已用尽"))?;
         record.instance = self.instances;
         self.records
             .retain(|r| r.extension_public != record.extension_public);
@@ -415,6 +418,9 @@ pub struct WriteRequest {
     /// 处理这个请求时的配对实例（[`PairingRecord::instance`]）。撤销之后用同一公钥重新配对是新的实例，写入的
     /// 提交点据此拒绝旧的请求（§5.5，第六轮确认评审 M3、第二次确认评审 N2）。
     pub pairing_instance: u64,
+    /// 处理这个请求时的解锁代次（状态机处理这一帧时取得，与处理同在保险库的锁内）。写入的提交点与当前的代次
+    /// 比较：锁定之后又解锁，旧的请求不能提交，即使配对记录还没有重新读入（§5.5，第六轮第三次确认评审 N4）。
+    pub unlock_epoch: Option<u64>,
     /// 操作。
     pub op: WriteOp,
 }
@@ -1403,6 +1409,7 @@ fn prepare_write(
         browser: record.browser.clone(),
         site,
         pairing_instance: record.instance,
+        unlock_epoch: backend.unlock_epoch(),
         op,
     };
     match call {

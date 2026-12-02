@@ -542,3 +542,61 @@ mod review6c_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::print_stderr,
+    clippy::arithmetic_side_effects
+)]
+mod review6c3_budget {
+    use super::*;
+    /// 处理记录（第三次确认评审 N5）：调试构建下约 3 分钟（构造 2²⁰ 个块），平时不运行；
+    /// `cargo test -p keevo-crypto -- --ignored review6c3` 单独运行。
+    #[test]
+    #[ignore = "约 3 分钟（调试构建）：构造 2²⁰ 个块"]
+    fn review6c3_n1_decryption_stage_counts_chunk_storage() {
+        let params = KdfParams::new(65536, 3, 1, [34; 16]).unwrap();
+        let manifest =
+            br#"{"format":"keevo-export","version":2,"exported_at":"fixture","vaults":[]}"#;
+        let input = vec![b"x".as_slice(); MAX_EXPORT_CHUNKS];
+        // Unique deterministic nonces, only for this synthetic fixture.
+        let file = seal_export_v2_with("review6c3 synthetic", &params, manifest, &input, |i| {
+            let mut nonce = [0; NONCE_LEN];
+            nonce[..8].copy_from_slice(&i.to_le_bytes());
+            Ok(nonce)
+        })
+        .unwrap()
+        .into_boxed_slice();
+        drop(input);
+        let (_, _, segments) = split_v2(&file).unwrap();
+        let descriptors = segments.capacity() * std::mem::size_of::<(&[u8; NONCE_LEN], &[u8])>();
+        drop(segments);
+        let opened = open_export_v2("review6c3 synthetic", &file).unwrap();
+        assert_eq!(opened.chunks.len(), MAX_EXPORT_CHUNKS);
+        // Same 16-byte allocation rounding as export §6.4's type-based estimate, not RSS.
+        let alloc = |n: usize| n.div_ceil(16) * 16;
+        let slots = alloc(opened.chunks.capacity() * std::mem::size_of::<SecretBytes>());
+        let data = alloc(opened.manifest.capacity())
+            + opened
+                .chunks
+                .iter()
+                .map(|c| alloc(c.capacity()))
+                .sum::<usize>();
+        // Immediately before the production decrypt loop ends, its IntoIter still owns
+        // the measured descriptor allocation and all of opened's buffers already exist.
+        let live = file.len() + descriptors + slots + data;
+        // 处理记录（第三次确认评审 N5）：export §6.4 的解密阶段补上块容器的槽位（2²⁰ × 24 字节 = 24 MiB），
+        // 每块缓冲保留的认证标签容量与取整不超过文件中对应段的大小。原来按旧公式写成 2F + M + 48 MiB
+        let claimed = 2 * file.len() + manifest.len() + 48 * 1024 * 1024 + 24 * 1024 * 1024;
+        eprintln!(
+            "review6c3 N1 stage3: F={} M={} descriptors={descriptors} slots={slots} buffers={data} live={live} claimed={claimed}",
+            file.len(),
+            manifest.len()
+        );
+        assert!(
+            live <= claimed,
+            "stage 3 omits chunk slots and retained authentication-tag capacity"
+        );
+    }
+}

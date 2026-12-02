@@ -110,6 +110,7 @@ mod tests {
             browser: "com.google.Chrome".into(),
             site: "https://github.com".into(),
             pairing_instance: 0,
+            unlock_epoch: None,
             op,
         }
     }

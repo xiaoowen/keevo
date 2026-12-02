@@ -162,3 +162,46 @@ test('review6c2_snow_extension_error_disconnects_and_frees_client', () => {
   assert.equal(context.pending.size,0);
   assert.equal(context.state.error,'protocol');
 });
+
+
+function review6c3BrowserAcceptance(testIntent, popupIntent) {
+  const text = fs.readFileSync(new URL('./browser.mjs', import.meta.url), 'utf8');
+  const start = text.indexOf('  const intent = (await send({ type: "state" })).intent;');
+  const endText = '  assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");';
+  const end = text.indexOf(endText, start);
+  assert.ok(start >= 0 && end > start);
+  let calls = 0;
+  const context = vm.createContext({
+    assert,
+    send: async () => (++calls === 1 ? {intent:testIntent} : {}),
+    popupsBefore: new Set(),
+    browser:{send:async()=>({targetInfos:[{targetId:'new',url:'chrome-extension://fixture/popup.html'}]})},
+    attach:async()=>({eval:async expr=>expr.includes('dataset.intent') ? popupIntent : true}),
+    waitFor:async fn=>{const result=await fn();assert.ok(result);return result;},
+  });
+  return vm.runInContext(`(async()=>{${text.slice(start,end+endText.length)}})()`,context);
+}
+
+test('review6c3_n3_claim_truth_table_uses_real_acceptance', async()=>{
+  await assert.rejects(()=>review6c3BrowserAcceptance(undefined,null), /合计恰好领到一次/);
+  await review6c3BrowserAcceptance('search',null);
+  await review6c3BrowserAcceptance(undefined,'search');
+  await assert.rejects(()=>review6c3BrowserAcceptance('search','search'), /合计恰好领到一次/);
+});
+
+test('review6c3_n3_popup_marks_claim_before_render',async()=>{
+  for (const intent of [undefined,'search','generate']) {
+    const body={dataset:{}};
+    const context=vm.createContext({
+      document:{body}, view:{busy:false,repairing:false,page:'list',generated:'synthetic'},
+      ask:async()=>({intent,state:{status:'connected',locked:false}}),
+      lastKey:'', UNLOCK_WAIT_MS:10000,
+      apply:()=>assert.equal(body.dataset.intent,intent,'marker is set before apply renders'),
+      render:()=>{},
+    });
+    vm.runInContext(functions('popup',['update']),context);
+    await context.update();
+    assert.equal(body.dataset.intent,intent);
+    assert.equal(context.view.page,intent==='generate'?'generator':'list');
+  }
+});

@@ -26,10 +26,12 @@ pub const SAVE_LIMIT: usize = 5;
 /// `candidates` 的频率限制（`spec/ipc.md` §5.2）：同一配对在任意 10 分钟内最多查询这么多不同的站点。
 pub const QUERY_DISTINCT_LIMIT: usize = 60;
 
-/// 配对实例的编号（[`PairingRecord::instance`]）：进程内单调递增，从 1 开始，不会重复。
-fn next_instance() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+/// 配对实例的编号（[`PairingRecord::instance`]）：进程内单调递增，从 1 开始，不会重复；用尽时为 `None`（不回绕）。
+fn next_instance() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .ok()
 }
 
 /// 一项站点授权：某个配对可以为某个条目在某个站点取用凭据（`spec/ipc.md` §5.2）。
@@ -139,14 +141,18 @@ impl PairingCache {
                 continue;
             }
             match serde_json::from_slice::<RecordJson>(&plain) {
-                Ok(r) if r.v == 1 => records.push(PairingRecord {
-                    extension_public,
-                    extension_origin: r.extension_origin,
-                    browser: r.browser,
-                    name: r.name,
-                    paired_at_ms: r.paired_at_ms,
-                    instance: next_instance(),
-                }),
+                // 编号用尽（实际达不到）时不读入这条记录，按跳过计
+                Ok(r) if r.v == 1 => match next_instance() {
+                    Some(instance) => records.push(PairingRecord {
+                        extension_public,
+                        extension_origin: r.extension_origin,
+                        browser: r.browser,
+                        name: r.name,
+                        paired_at_ms: r.paired_at_ms,
+                        instance,
+                    }),
+                    None => skipped = skipped.saturating_add(1),
+                },
                 _ => skipped = skipped.saturating_add(1),
             }
         }
@@ -536,7 +542,8 @@ impl PairingStore for Bound<'_> {
 
     /// 先写数据库，成功后才更新内存：写入失败时配对按拒绝处理（§4.2）。进入内存时分配新的配对实例编号。
     fn save(&mut self, mut record: PairingRecord) -> std::io::Result<()> {
-        record.instance = next_instance();
+        record.instance =
+            next_instance().ok_or_else(|| std::io::Error::other("配对实例编号已用尽"))?;
         let json = RecordJson {
             v: 1,
             extension_origin: record.extension_origin.clone(),
@@ -1090,5 +1097,112 @@ mod tests {
             Attention::Unlock,
             t0 + Duration::from_secs(1)
         ));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod review6c3_pairing {
+    use super::*;
+    use keevo_core::{KdfParams, Store};
+    #[test]
+    fn review6c3_n2_load_skip_failure_pending_and_repair_never_reuse() {
+        let params = KdfParams::new(65536, 3, 1, [35; 16]).unwrap();
+        let (mut vault, sk) =
+            Vault::create_with_store(Store::open_in_memory().unwrap(), "fixture", params).unwrap();
+        let mut cache = PairingCache::default();
+        cache.load(&mut vault).unwrap();
+        let record = PairingRecord {
+            extension_public: [35; 32],
+            extension_origin: "chrome-extension://fixture/".into(),
+            browser: "fixture".into(),
+            name: "fixture".into(),
+            paired_at_ms: 7,
+            instance: u64::MAX,
+        };
+        let mut seen = HashSet::new();
+        let take = |cache: &PairingCache, seen: &mut HashSet<u64>| {
+            let n = cache.records()[0].instance;
+            assert!(n != 0 && n != u64::MAX && seen.insert(n));
+        };
+        Bound {
+            cache: &mut cache,
+            vault: &mut vault,
+        }
+        .save(record.clone())
+        .unwrap();
+        take(&cache, &mut seen);
+        // A malformed row is skipped; it cannot reset the allocation sequence.
+        vault
+            .put_local_record(PAIRING_KIND, &[36; 32], br#"{"v":999}"#)
+            .unwrap();
+        assert_eq!(cache.load(&mut vault).unwrap().skipped, 1);
+        take(&cache, &mut seen);
+        let mut fresh = PairingCache::default();
+        fresh.load(&mut vault).unwrap();
+        take(&fresh, &mut seen);
+        vault.lock();
+        assert!(
+            Bound {
+                cache: &mut cache,
+                vault: &mut vault
+            }
+            .revoke(&record.extension_public)
+            .is_err()
+        );
+        assert!(cache.records().is_empty());
+        assert_eq!(cache.pending_revocations(), 1);
+        assert!(
+            Bound {
+                cache: &mut cache,
+                vault: &mut vault
+            }
+            .save(record.clone())
+            .is_err()
+        );
+        assert!(cache.records().is_empty());
+        vault.unlock("fixture", &sk).unwrap();
+        // Re-pair before the pending revoke is flushed: successful save assigns a fresh instance.
+        Bound {
+            cache: &mut cache,
+            vault: &mut vault,
+        }
+        .save(record.clone())
+        .unwrap();
+        assert_eq!(cache.pending_revocations(), 0);
+        take(&cache, &mut seen);
+        cache.load(&mut vault).unwrap();
+        take(&cache, &mut seen);
+        let (rows, _) = vault.local_records(PAIRING_KIND).unwrap();
+        let plain = rows
+            .iter()
+            .find(|(id, _)| id.as_slice() == record.extension_public)
+            .unwrap();
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&plain.1)
+                .unwrap()
+                .get("instance")
+                .is_none()
+        );
+        vault.lock();
+        assert!(
+            Bound {
+                cache: &mut cache,
+                vault: &mut vault
+            }
+            .revoke(&record.extension_public)
+            .is_err()
+        );
+        vault.unlock("fixture", &sk).unwrap();
+        cache.load(&mut vault).unwrap();
+        assert!(cache.records().is_empty());
+        assert_eq!(cache.pending_revocations(), 0);
+        Bound {
+            cache: &mut cache,
+            vault: &mut vault,
+        }
+        .save(record)
+        .unwrap();
+        take(&cache, &mut seen);
     }
 }

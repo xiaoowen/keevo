@@ -635,7 +635,9 @@ impl VaultService {
     /// 配对），或锁定后又解锁，先前的确认都不再有效。
     fn write(&self, request: &WriteRequest) -> Result<String, keevo_ipc::message::ErrorCode> {
         use keevo_ipc::message::ErrorCode;
-        let epoch = lock(&self.vault).unlock_epoch();
+        // 解锁代次取自状态机处理请求的那一刻（WriteRequest::unlock_epoch），不在这里重新取：从处理请求到进入
+        // write 之间可能已经锁定又解锁（第六轮第三次确认评审 N4）
+        let epoch = request.unlock_epoch;
         if request.needs_confirmation() {
             let changed = match &request.op {
                 WriteOp::Update {
