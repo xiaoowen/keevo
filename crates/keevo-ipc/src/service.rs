@@ -87,8 +87,12 @@ pub struct PairingRecord {
     pub browser: String,
     /// 显示名（已去除控制字符，最多 64 个字符）。
     pub name: String,
-    /// 配对时间（Unix 毫秒）。
+    /// 配对时间（Unix 毫秒），只用于显示。
     pub paired_at_ms: u64,
+    /// 配对实例的编号：记录进入内存时（解锁后读入，或新的配对保存成功）由存储分配，这次运行中不会重复，不写入
+    /// 数据库。撤销之后用同一公钥重新配对是新的实例。写操作的提交点按它判断请求是否仍属于同一个配对（§5.5，
+    /// 第六轮第二次确认评审 N2：配对时间取自墙钟，可能重复，不能当作实例标识）。新的配对传 0，由存储分配。
+    pub instance: u64,
 }
 
 /// `fill` 之前的授权检查结果（§5.2"按站点授权"）。
@@ -213,6 +217,8 @@ impl Attention {
 #[derive(Debug, Default)]
 pub struct MemoryPairingStore {
     records: Vec<PairingRecord>,
+    /// 上一个分配的配对实例编号。
+    instances: u64,
     /// 已允许搜索的 `(配对, 解锁代次)`。
     search: Vec<([u8; 32], u64)>,
 }
@@ -239,7 +245,9 @@ impl PairingStore for MemoryPairingStore {
             .cloned()
     }
 
-    fn save(&mut self, record: PairingRecord) -> std::io::Result<()> {
+    fn save(&mut self, mut record: PairingRecord) -> std::io::Result<()> {
+        self.instances = self.instances.saturating_add(1);
+        record.instance = self.instances;
         self.records
             .retain(|r| r.extension_public != record.extension_public);
         self.records.push(record);
@@ -404,9 +412,9 @@ pub struct WriteRequest {
     pub browser: String,
     /// 规范化后的站点 `scheme://host[:port]`。保存时条目的网址就是它（不保存路径与查询）。
     pub site: String,
-    /// 处理这个请求时配对记录的配对时间：标识配对实例。撤销之后用同一公钥重新配对，配对时间不同，写入的
-    /// 提交点据此拒绝旧的请求（§5.5，第六轮确认评审 M3）。
-    pub paired_at_ms: u64,
+    /// 处理这个请求时的配对实例（[`PairingRecord::instance`]）。撤销之后用同一公钥重新配对是新的实例，写入的
+    /// 提交点据此拒绝旧的请求（§5.5，第六轮确认评审 M3、第二次确认评审 N2）。
+    pub pairing_instance: u64,
     /// 操作。
     pub op: WriteOp,
 }
@@ -662,6 +670,7 @@ impl ServiceConnection {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
                 .unwrap_or(0),
+            instance: 0,
         });
         if saved.is_err() {
             return self.fail(ErrorCode::PairingRejected);
@@ -1393,7 +1402,7 @@ fn prepare_write(
         pairing_name: record.name.clone(),
         browser: record.browser.clone(),
         site,
-        paired_at_ms: record.paired_at_ms,
+        pairing_instance: record.instance,
         op,
     };
     match call {

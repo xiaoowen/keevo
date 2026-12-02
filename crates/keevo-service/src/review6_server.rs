@@ -8,7 +8,7 @@ fn review6_login(svc: &VaultService) -> String {
             pairing_name: "fixture".into(),
             browser: "fixture".into(),
             site: "https://github.com".into(),
-            paired_at_ms: 0,
+            pairing_instance: 0,
             op: WriteOp::Save {
                 title: "GitHub".into(),
                 username: "fixture-user".into(),
@@ -142,7 +142,7 @@ fn review6_ip2_revoked_pairing_cannot_commit_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
-        paired_at_ms: svc.pairings()[0].paired_at_ms,
+        pairing_instance: svc.pairings()[0].instance,
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -176,7 +176,7 @@ fn review6_ip2_save_authorizes_only_the_new_item() {
             pairing_name: "fixture".into(),
             browser: "fixture".into(),
             site: "https://github.com".into(),
-            paired_at_ms: svc.pairings()[0].paired_at_ms,
+            pairing_instance: svc.pairings()[0].instance,
             op: WriteOp::Save {
                 title: "github.com".into(),
                 username: "fixture-user".into(),
@@ -253,7 +253,7 @@ fn review6_ip2_relock_invalidates_pending_update() {
         pairing_name: "fixture".into(),
         browser: "fixture".into(),
         site: "https://github.com".into(),
-        paired_at_ms: svc.pairings()[0].paired_at_ms,
+        pairing_instance: svc.pairings()[0].instance,
         op: WriteOp::Update {
             item_id: id.clone(),
             title: "GitHub".into(),
@@ -362,7 +362,7 @@ fn review6c_m3_repairing_does_not_revive_pending_update() {
     svc.prompt = prompt.clone();
     *lock(&prompt.0) = Some(svc.clone());
     let result = svc.write(&WriteRequest { extension_public:pk, pairing_name:"fixture".into(),
-        browser:"fixture".into(), site:"https://github.com".into(), paired_at_ms: svc.pairings()[0].paired_at_ms, op:WriteOp::Update {
+        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, op:WriteOp::Update {
             item_id:id.clone(), title:"GitHub".into(), username:"fixture-user".into(),
             password:keevo_ipc::message::SecretText::new("synthetic replacement") } });
     let value = CoreBackend::new(&lock(&svc.vault)).fill(&id).unwrap().password.clone();
@@ -417,4 +417,115 @@ fn review6c_m5_socket_timeout_bounds_whole_frame() {
     eprintln!("review6c M5: result={result:?} elapsed={elapsed:?} configured={limit:?}");
     assert!(result.is_err() || elapsed <= limit * 2,
         "a progressing slow reader reset the timeout; frame completed beyond its deadline");
+}
+
+
+#[test]
+fn review6c2_m3_repeated_wall_clock_does_not_revive_update() {
+    struct Repair(Mutex<Option<VaultService>>);
+    impl PairingPrompt for Repair {
+        fn confirm(&self, _: [u8;6], _: &str, _: &str, _:Instant)->bool { true }
+        fn confirm_update(&self, r:&WriteRequest, _:bool, _:Instant)->bool {
+            use keevo_ipc::service::PairingStore;
+            let svc = lock(&self.0).as_ref().unwrap().clone();
+            let mut record = svc.pairings().into_iter().find(|p| p.extension_public == r.extension_public).unwrap();
+            svc.revoke(&r.extension_public).unwrap();
+            // Model completion of a new user-approved pairing with the same key,
+            // through the exact durable store used by resolve_pairing.
+            // 同一毫秒值再次出现：模拟系统时钟回拨后新的确认完成。
+            // 不调整主机时钟；实际 revoke / Bound::save / write 提交点照常执行。
+            std::thread::sleep(Duration::from_millis(10));
+            record.name = "newly paired fixture".into();
+            let mut vault = lock(&svc.vault);
+            let mut cache = lock(&svc.pairings);
+            Bound { vault:&mut vault, cache:&mut cache }.save(record).unwrap();
+            true
+        }
+    }
+    let (mut svc, dir) = service();
+    let id = review6_login(&svc);
+    let (_, socket) = pair_over_socket(&svc);
+    let pk = svc.pairings()[0].extension_public;
+    let prompt = Arc::new(Repair(Mutex::new(None)));
+    svc.prompt = prompt.clone();
+    *lock(&prompt.0) = Some(svc.clone());
+    let result = svc.write(&WriteRequest { extension_public:pk, pairing_name:"fixture".into(),
+        browser:"fixture".into(), site:"https://github.com".into(), pairing_instance: svc.pairings()[0].instance, op:WriteOp::Update {
+            item_id:id.clone(), title:"GitHub".into(), username:"fixture-user".into(),
+            password:keevo_ipc::message::SecretText::new("synthetic replacement") } });
+    let value = CoreBackend::new(&lock(&svc.vault)).fill(&id).unwrap().password.clone();
+    *lock(&prompt.0)=None;
+    drop(socket);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(result.is_err() && value == "fixture-original", "old request committed across re-pairing: {result:?}");
+}
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn review6c2_m5_failure_also_respects_deadline() {
+    use std::io::{Read, Write};
+    // 涵盖小读、1 KiB 边界、不对齐读与接近期限才开始读；Err 同样必须及时返回。
+    for (read_size, delay) in [(1, 1), (127, 1), (1023, 1), (1024, 4), (2047, 3), (4096, 10), (8192, 35)] {
+        let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+        sender.set_nonblocking(true).unwrap();
+        loop {
+            match sender.write(&[0; 4096]) {
+                Ok(_) => {},
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                other => panic!("prefill: {other:?}"),
+            }
+        }
+        sender.set_nonblocking(false).unwrap();
+        let cancel = receiver.try_clone().unwrap();
+        let peer = std::thread::spawn(move || {
+            let mut buf = vec![0; read_size];
+            loop {
+                std::thread::sleep(Duration::from_millis(delay));
+                match receiver.read(&mut buf) { Ok(0) | Err(_) => break, Ok(_) => {} }
+            }
+        });
+        let start = Instant::now();
+        let limit = Duration::from_millis(40);
+        let mut writer = DeadlineWriter { stream: &sender, deadline: start + limit };
+        let result = write_socket_frame(&mut writer, &vec![0; 65519]);
+        let elapsed = start.elapsed();
+        // 只关闭临时 socket，及时结束 reader，不把排空余下数据的时间算入发送时间。
+        cancel.shutdown(Shutdown::Both).unwrap();
+        peer.join().unwrap();
+        eprintln!("review6c2 M5: read={read_size} delay={delay} result={result:?} elapsed={elapsed:?}");
+        assert!(result.is_err(), "fixture should impose backpressure");
+        assert!(elapsed <= limit * 3, "失败返回也不得无界地晚于整帧期限");
+    }
+}
+
+#[test]
+#[allow(clippy::print_stderr)]
+fn review6c2_m5_production_time_limits() {
+    use std::io::{Read, Write};
+    for limit in [EVENT_WRITE_TIMEOUT, RESPONSE_WRITE_TIMEOUT] {
+        let (mut sender, mut receiver) = UnixStream::pair().unwrap();
+        sender.set_nonblocking(true).unwrap();
+        loop {
+            match sender.write(&[0; 4096]) {
+                Ok(_) => {},
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                other => panic!("prefill: {other:?}"),
+            }
+        }
+        sender.set_nonblocking(false).unwrap();
+        let cancel = receiver.try_clone().unwrap();
+        let peer = std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(200));
+            match receiver.read(&mut [0; 1024]) { Ok(0) | Err(_) => break, Ok(_) => {} }
+        });
+        let start = Instant::now();
+        let mut writer = DeadlineWriter { stream: &sender, deadline: start + limit };
+        let result = write_socket_frame(&mut writer, &vec![0; 65519]);
+        let elapsed = start.elapsed();
+        cancel.shutdown(Shutdown::Both).unwrap();
+        peer.join().unwrap();
+        eprintln!("review6c2 production M5: limit={limit:?} result={result:?} elapsed={elapsed:?}");
+        assert!(result.is_err());
+        assert!(elapsed <= limit + Duration::from_millis(500));
+    }
 }

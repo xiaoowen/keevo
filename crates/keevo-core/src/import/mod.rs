@@ -441,7 +441,6 @@ pub(crate) struct Builder {
     notes: Vec<String>,
     /// 分区名 → 序号（去重用；第五轮预审 K9：线性查找使去重成为平方复杂度）。
     section_index: HashMap<String, usize>,
-    tag_set: HashSet<String>,
     /// 因超过上限而没有导入的字段、分区与标签数，在备注中说明（第五轮预审 K8：不静默丢弃）。
     dropped_fields: usize,
     dropped_sections: usize,
@@ -476,7 +475,6 @@ impl Builder {
             },
             notes: Vec::new(),
             section_index: HashMap::new(),
-            tag_set: HashSet::new(),
             dropped_fields: 0,
             dropped_sections: 0,
             dropped_tags: 0,
@@ -635,16 +633,25 @@ impl Builder {
         }
     }
 
+    /// 加一个标签；同一条目中重复的标签只保留第一个。去重不另存一份标签的内容（第六轮第二次确认评审 N1）：
+    /// 规整模式最多 [`MAX_TAGS`] 个，线性查找；原样模式的标签个数没有上限，先全部加入，在 [`Builder::finish`]
+    /// 中按下标排序去重。
     pub(crate) fn tag(&mut self, tag: &str) {
         let tag = self.name(tag, MAX_TAG);
-        if tag.is_empty() || self.tag_set.contains(&tag) {
+        if tag.is_empty() {
             return;
         }
-        if !self.exact && self.item.tags.len() >= MAX_TAGS {
+        if self.exact {
+            self.item.tags.push(tag);
+            return;
+        }
+        if self.item.tags.contains(&tag) {
+            return;
+        }
+        if self.item.tags.len() >= MAX_TAGS {
             self.dropped_tags = self.dropped_tags.saturating_add(1);
             return;
         }
-        self.tag_set.insert(tag.clone());
         self.item.tags.push(tag);
     }
 
@@ -754,8 +761,28 @@ impl Builder {
         }
         // 默认分区的字段在前：写入时按这里的顺序编号
         self.item.fields.sort_by_key(|(s, _)| s.is_some());
+        if self.exact {
+            dedup_keep_first(&mut self.item.tags);
+        }
         self.item
     }
+}
+
+/// 去掉重复的字符串，保留每个值第一次出现的那一个，顺序不变。只用下标（每项约 9 字节的临时空间），不复制内容。
+fn dedup_keep_first(list: &mut Vec<String>) {
+    let mut order: Vec<usize> = (0..list.len()).collect();
+    order.sort_unstable_by(|&a, &b| list.get(a).cmp(&list.get(b)).then(a.cmp(&b)));
+    let mut keep = vec![true; list.len()];
+    for pair in order.windows(2) {
+        if let [a, b] = pair
+            && list.get(*a) == list.get(*b)
+            && let Some(k) = keep.get_mut(*b)
+        {
+            *k = false;
+        }
+    }
+    let mut flags = keep.into_iter();
+    list.retain(|_| flags.next().unwrap_or(true));
 }
 
 /// 自 1970-01-01 起的天数 → `YYYY-MM-DD`（公历）。

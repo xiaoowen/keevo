@@ -113,3 +113,52 @@ test('review6c_l6_moved_anchor_does_not_fill',()=>{
   assert.equal(context.fillNewPassword({origin:'https://fixture.test',anchored:true,password:'synthetic'}),'no_password_field');
   assert.equal(writes.length,0);
 });
+
+// 第二次确认评审：执行 browser.mjs 中的实际替代分支，检查它能否拒绝“完全没有意图”的对照。
+// 这不是 Chrome 实测；被测对象是测试的验收条件。
+test('review6c2_browser_fallback_rejects_absent_intent', async () => {
+  const popup = fs.readFileSync(new URL('../dist/popup.js', import.meta.url), 'utf8');
+  const viewSource = /const view = \{[\s\S]*?\n\};/.exec(popup)?.[0];
+  assert.ok(viewSource);
+  const ui = vm.createContext({loadGenerator:()=>({})});
+  vm.runInContext(`${viewSource}\nglobalThis.fixturePage = view.page;`, ui);
+  assert.equal(ui.fixturePage, 'list', '新弹窗默认已在列表页');
+  const browserTest = fs.readFileSync(new URL('./browser.mjs', import.meta.url), 'utf8');
+  const start = browserTest.indexOf('  const intent = (await send({ type: "state" })).intent;');
+  const endText = '  assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");';
+  const end = browserTest.indexOf(endText, start);
+  assert.ok(start >= 0 && end > start);
+  let claims = 0;
+  const context = vm.createContext({
+    assert,
+    send: async () => { claims++; return {}; }, // 从来没有产生 search 意图
+    popupsBefore: new Set(),
+    browser: {send: async () => ({targetInfos:[{targetId:'new',url:'chrome-extension://fixture/popup.html'}]})},
+    attach: async () => ({eval: async () => ui.fixturePage === 'list'}),
+    waitFor: async f => {const value = await f(); assert.ok(value); return value;},
+  });
+  // 处理记录（第二次确认评审 N3）：修复后 browser.mjs 按 data-intent 统计领取次数。替身的 eval 对任何表达式都
+  // 返回 true，读不到 data-intent 的值，正好代表"弹窗没有领到意图"；判断改为统计次数并断言恰好一次，在最后
+  // 一次 state 之前就会失败，因此 send 只被调用一次。被测的仍是测试的验收条件，断言"应拒绝该夹具"不变
+  const run = () => vm.runInContext(`(async () => {${browserTest.slice(start, end + endText.length)}})()`, context);
+  await assert.rejects(run, '没有任何领取成功时，替代分支应拒绝该夹具');
+  assert.equal(claims, 1);
+});
+
+test('review6c2_snow_extension_error_disconnects_and_frees_client', () => {
+  const events = [];
+  const port = {disconnect:()=>events.push('disconnect')};
+  const context = vm.createContext({
+    port,
+    client:{onFrame:()=>{throw new Error('synthetic handshake failure');},free:()=>events.push('free')},
+    pending:new Map([[1, value=>events.push(value)]]),
+    state:{status:'connecting'},
+  });
+  vm.runInContext(functions('background',['onFrame','teardown']), context);
+  context.onFrame(port,{t:'noise',d:'fixture'});
+  assert.deepEqual(events,['disconnect','free',null]);
+  assert.equal(context.client,null);
+  assert.equal(context.port,null);
+  assert.equal(context.pending.size,0);
+  assert.equal(context.state.error,'protocol');
+});

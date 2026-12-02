@@ -143,6 +143,23 @@ fn parsed_heap(parsed: &Parsed) -> usize {
             .sum::<usize>()
 }
 
+/// 构造一个条目期间的临时空间，按最大的那个条目计（条目逐个构造，构造完即释放）：标签去重的下标与标记、字段
+/// 排序的缓冲（按整个向量计，比标准库的稳定排序实际用的多）、备注说明（每条固定文字，至多 6 条）。规整模式的
+/// 分区名映射有上限（200 个、每个 200 字节），Keevo 自己的格式走原样模式，不用它。
+fn item_transient(parsed: &Parsed) -> usize {
+    parsed
+        .items
+        .iter()
+        .map(|i| {
+            alloc(i.tags.len() * std::mem::size_of::<usize>())
+                + alloc(i.tags.len())
+                + vec_of::<(Option<usize>, NewField)>(i.fields.len())
+                + 6 * 256
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// 按预算核对一份清单（`file` 为 `None` 时按明文 JSON 读入，否则读入这份第 2 版的加密文件）。返回每个节点
 /// 平均的保留字节（扣除 2 × 清单之后），供输出。
 fn check_budget(name: &str, manifest: &[u8], file: Option<(&[u8], &str)>) -> f64 {
@@ -152,7 +169,7 @@ fn check_budget(name: &str, manifest: &[u8], file: Option<(&[u8], &str)>) -> f64
         Some((bytes, password)) => parse(bytes, Some(password)).unwrap(),
         None => parse(manifest, None).unwrap(),
     };
-    let heap = manifest_heap(&typed) + parsed_heap(&parsed);
+    let heap = manifest_heap(&typed) + parsed_heap(&parsed) + item_transient(&parsed);
     let budget = 2 * manifest.len() + PER_NODE * nodes;
     let per_node = heap.saturating_sub(2 * manifest.len()) as f64 / nodes as f64;
     eprintln!(
@@ -294,4 +311,89 @@ fn review6c_m1_source_labels_obey_manifest_memory_budget() {
         retained_tags <= budget,
         "source-label strings alone exceed the documented memory budget"
     );
+}
+
+// 第二次确认评审：只新增测试，不改产品实现。
+#[test]
+fn review6c2_m1_inflight_tag_copies_fit_structure_budget() {
+    let tags: Vec<String> = (0..512)
+        .map(|n| format!("{n:04}{}", "x".repeat(252)))
+        .collect();
+    assert!(tags.iter().all(|t| t.len() == 256));
+    let bytes = export(
+        2,
+        serde_json::json!([{"name":"fixture","items":[{
+        "type":"secure_note","title":"fixture","fields":[],"tags":tags}]}]),
+    );
+    let nodes = super::super::check_json_nodes(&bytes).unwrap();
+    let typed: ExportFile = serde_json::from_slice(&bytes).unwrap();
+    let item = &typed.vaults[0].items[0];
+    let mut builder = Builder::exact(item.item_type, &item.title);
+    for tag in &item.tags {
+        builder.tag(tag);
+    }
+    // parse() 在 for t in &item.tags 之后、b.finish() 之前确实同时保留这三份。
+    // 只算字符串内容，不计 Vec / HashSet 桶、分配取整与其余字段，是峰值下界。
+    let originals: usize = item.tags.iter().map(String::len).sum();
+    let output: usize = builder.item.tags.iter().map(String::len).sum();
+    // 处理记录（第二次确认评审 N1）：构建器不再另存一份标签内容去重，原样模式在 finish 中按下标排序去重；
+    // 这里改为计入去重时的临时空间（每个标签一个下标与一个标记），断言不变
+    let dedup: usize = builder.item.tags.len() * (std::mem::size_of::<usize>() + 1);
+    let lower = originals + output + dedup;
+    let budget = 2 * bytes.len() + PER_NODE * nodes;
+    let params = keevo_crypto::KdfParams::new(65536, 3, 1, [21; 16]).unwrap();
+    // 合法的“只有清单”第 2 版，与现有跨实现向量中的形状相同。
+    let sealed = keevo_crypto::seal_export_v2("review6c2 synthetic", &params, &bytes, &[]).unwrap();
+    let parsed = parse(&sealed, Some("review6c2 synthetic")).unwrap();
+    assert_eq!(parsed.items[0].tags.len(), 512);
+    assert!(
+        manifest_heap(&typed) + parsed_heap(&parsed) <= budget,
+        "正面对照：现有的最终结构遍历可以通过"
+    );
+    eprintln!(
+        "review6c2 M1: manifest={} nodes={nodes} original={originals} output={output} dedup={dedup} lower={lower} budget={budget}",
+        bytes.len()
+    );
+    assert!(
+        lower <= budget,
+        "导入期间的三份标签内容已超过结构预算，未计入容器"
+    );
+}
+
+#[test]
+fn review6c2_m1_source_utf8_and_capacity_boundaries() {
+    for count in [
+        0, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129,
+    ] {
+        let fields: Vec<_> = (0..count).map(|n| match n % 3 {
+            0 => serde_json::json!({"kind":"text","label":"a","value":"b"}),
+            1 => serde_json::json!({"kind":"kv_list","label":"k","entries":[{"key":"x","value":"y"}]}),
+            _ => serde_json::json!({"kind":"text","label":"invalid","entries":[]}),
+        }).collect();
+        let bytes = export(
+            1,
+            serde_json::json!([
+            {"name":"界".repeat(100),"items":[{"type":"secure_note","title":"","sections":["s"],"fields":fields}]},
+            {"name":"empty","items":[]} ]),
+        );
+        check_budget("review6c2 growth-and-notes", &bytes, None);
+        let parsed = parse(&bytes, None).unwrap();
+        assert_eq!(parsed.items[0].tags[0].len(), 255);
+        assert!(parsed.items[0].tags[0].starts_with("Keevo · "));
+    }
+}
+
+/// 处理记录（第二次确认评审 N1）：原样模式的标签去重保留第一次出现的那一个，顺序不变。
+#[test]
+fn review6c2_exact_tags_dedup_keeps_first_in_order() {
+    let mut b = Builder::exact(ItemType::SecureNote, "t");
+    for t in ["b", "a", "b", "c", "a", "", "d", "c"] {
+        b.tag(t);
+    }
+    assert_eq!(b.finish().tags, ["b", "a", "c", "d"]);
+    let mut b = Builder::new(ItemType::SecureNote, "t");
+    for t in ["b", "a", "b", " a "] {
+        b.tag(t);
+    }
+    assert_eq!(b.finish().tags, ["b", "a"]);
 }

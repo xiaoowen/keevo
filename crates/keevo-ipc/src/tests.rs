@@ -1938,3 +1938,82 @@ fn review6_ip3_usage_needs_site_authorization() {
         "按规范化后的站点判断授权"
     );
 }
+
+// 第二次确认评审：出错的 Noise 握手不可恢复；所有密钥只在内存中生成。
+#[test]
+fn review6c2_snow_xx_errors_discard_both_handshakes() {
+    use crate::message::{b64, unb64};
+    let damage = |frame: &[u8]| {
+        let ControlFrame::Noise { d } = ControlFrame::from_json(frame).unwrap() else {
+            panic!()
+        };
+        let mut bytes = unb64(&d).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        ControlFrame::Noise { d: b64(&bytes) }.to_json().unwrap()
+    };
+    // 客户端 XX 第 2 条认证失败，然后重投原来的合法第 2 条。
+    let svc = Service::new();
+    let mut conn = svc.connect(ORIGIN);
+    let mut client = ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "fixture");
+    let first = client.start_pairing().unwrap();
+    let reply = deliver(&svc, &mut conn, &first).to_client.remove(0);
+    assert!(client.on_frame(&damage(&reply)).is_err());
+    assert!(matches!(
+        client.on_frame(&reply),
+        Err(crate::IpcError::InvalidState)
+    ));
+    // 服务端 XX 第 3 条认证失败，然后重投原来的合法第 3 条。
+    let svc = Service::new();
+    let mut conn = svc.connect(ORIGIN);
+    let mut client = ExtensionClient::new(StaticKeypair::generate().unwrap(), ORIGIN, "fixture");
+    let first = client.start_pairing().unwrap();
+    let reply = deliver(&svc, &mut conn, &first).to_client.remove(0);
+    let third = client.on_frame(&reply).unwrap().0.remove(0);
+    assert!(deliver(&svc, &mut conn, &damage(&third)).closed);
+    assert!(conn.is_closed());
+    let after = deliver(&svc, &mut conn, &third);
+    assert!(after.confirm.is_none() && after.to_client.is_empty());
+    assert!(conn.is_closed());
+}
+
+#[test]
+fn review6c2_snow_ik_errors_discard_both_handshakes() {
+    use crate::message::{b64, unb64};
+    let mut svc = Service::new();
+    let (paired, pk, _) = pair(&mut svc, true);
+    let key = paired.export_private_key();
+    let new_client =
+        || ExtensionClient::new(StaticKeypair::from_private(key.clone()), ORIGIN, "fixture");
+    let damage = |frame: &[u8]| {
+        let frame = ControlFrame::from_json(frame).unwrap();
+        let (d, first) = match frame {
+            ControlFrame::Noise { d } => (d, false),
+            ControlFrame::Session { d } => (d, true),
+            _ => panic!(),
+        };
+        let mut bytes = unb64(&d).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        (if first {
+            ControlFrame::Session { d: b64(&bytes) }
+        } else {
+            ControlFrame::Noise { d: b64(&bytes) }
+        })
+        .to_json()
+        .unwrap()
+    };
+    let mut client = new_client();
+    let mut conn = svc.connect(ORIGIN);
+    let first = client.start_session(&pk.unwrap()).unwrap();
+    assert!(deliver(&svc, &mut conn, &damage(&first)).closed);
+    assert!(conn.is_closed());
+    assert!(deliver(&svc, &mut conn, &first).to_client.is_empty());
+    let mut client = new_client();
+    let mut conn = svc.connect(ORIGIN);
+    let first = client.start_session(&svc.key.public_key()).unwrap();
+    let reply = deliver(&svc, &mut conn, &first).to_client.remove(0);
+    assert!(client.on_frame(&damage(&reply)).is_err());
+    assert!(matches!(
+        client.on_frame(&reply),
+        Err(crate::IpcError::InvalidState)
+    ));
+}

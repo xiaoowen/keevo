@@ -630,7 +630,7 @@ impl VaultService {
     /// 执行协议 v2 的写操作（`spec/ipc.md` §5.5）。更新先请用户确认，等待期间不持有任何锁；
     /// 保存成功后为这个配对记下该条目在该站点的授权（凭据本来就是扩展提供的）。
     ///
-    /// 提交点在同时持有保险库与配对的锁时：处理请求时的那个配对实例仍然有效（公钥与配对时间都相同）、解锁代次与
+    /// 提交点在同时持有保险库与配对的锁时：处理请求时的那个配对实例仍然有效（实例编号相同）、解锁代次与
     /// 请求到达时相同，才写入（第六轮评审 L2、确认评审 M3）。等待确认期间撤销了配对（即使随后用同一公钥重新
     /// 配对），或锁定后又解锁，先前的确认都不再有效。
     fn write(&self, request: &WriteRequest) -> Result<String, keevo_ipc::message::ErrorCode> {
@@ -661,12 +661,13 @@ impl VaultService {
         if !vault.is_unlocked() {
             return Err(ErrorCode::Locked);
         }
-        // 配对按实例比较：同一公钥撤销后重新配对，配对时间不同，旧的请求不能提交（第六轮确认评审 M3）
+        // 配对按实例比较：同一公钥撤销后重新配对是新的实例，旧的请求不能提交（第六轮确认评审 M3、
+        // 第二次确认评审 N2）
         if epoch.is_none()
             || vault.unlock_epoch() != epoch
             || Live(&mut cache)
                 .find(&request.extension_public)
-                .is_none_or(|r| r.paired_at_ms != request.paired_at_ms)
+                .is_none_or(|r| r.instance != request.pairing_instance)
         {
             return Err(ErrorCode::NotAuthorized);
         }
@@ -718,7 +719,14 @@ impl std::io::Write for DeadlineWriter<'_> {
                 Ok(_) => {}
                 Err(e) => return Err(e.into()),
             }
-            // 可写，或对端已关闭、出错（写入随即报错）
+            // 可写，或对端已关闭、出错（写入随即报错）。兜底的超时按 poll 返回之后的剩余时间设置（第六轮第二次
+            // 确认评审 M5 的说明）
+            let left = self
+                .deadline
+                .saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
             self.stream.set_write_timeout(Some(left))?;
             let chunk = buf.get(..buf.len().min(WRITE_CHUNK)).unwrap_or(buf);
             return (&*self.stream).write(chunk);

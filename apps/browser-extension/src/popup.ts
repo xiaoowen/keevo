@@ -1244,7 +1244,9 @@ async function update(): Promise<void> {
   if (r.name) view.name = r.name;
   if (r.version !== undefined) view.version = r.version;
   if (r.resume) view.query = r.resume.query;
-  // 页内菜单请弹窗打开：聚焦搜索框（列表页本来就聚焦），或直接进入生成密码页
+  // 页内菜单请弹窗打开：聚焦搜索框（列表页本来就聚焦），或直接进入生成密码页。领到的意图记在页面上，
+  // 测试据此区分"领到了意图"与默认就在列表页（第六轮第二次确认评审 N3）
+  if (r.intent) document.body.dataset.intent = r.intent;
   if (r.intent === "search") view.page = "list";
   else if (r.intent === "generate" && view.page !== "generator") {
     view.page = "generator";

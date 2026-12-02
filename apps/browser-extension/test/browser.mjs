@@ -832,17 +832,28 @@ const armed = (menu) => waitFor(() => menu.eval(`document.body.classList.contain
   await click(page, at.x, at.y);
   await waitFor(() => page.eval(`document.querySelectorAll("div[popover]").length <= 1`), "点击后菜单关闭");
   // 后台留下意图并打开弹窗（chrome.action.openPopup）。意图依次领取、只有一个能取到（第六轮评审 L5）：打开的弹窗
-  // 可能先领走它，也可能是这里先取到。两种都对，但只能领到一次（这项测试原来依赖两边都能读到，第六轮确认处理记录）
+  // 可能先领走它，也可能是这里先取到。两种都对，但测试与弹窗合计恰好领到一次。弹窗领到意图时在 body 上记下
+  // data-intent；弹窗默认就在列表页，不能凭"显示了搜索框"推断它领到过（第六轮第二次确认评审 N3）
   const intent = (await send({ type: "state" })).intent;
-  if (intent !== "search") {
-    assert.equal(intent, undefined);
-    const opened = await waitFor(async () => {
-      const { targetInfos } = await browser.send("Target.getTargets");
-      return targetInfos.find((x) => x.url.endsWith("/popup.html") && !popupsBefore.has(x.targetId));
-    }, "领走意图的弹窗");
+  assert.ok(intent === "search" || intent === undefined, `意外的意图：${intent}`);
+  let claims = intent === "search" ? 1 : 0;
+  const opened = await waitFor(async () => {
+    const { targetInfos } = await browser.send("Target.getTargets");
+    return targetInfos.find((x) => x.url.endsWith("/popup.html") && !popupsBefore.has(x.targetId));
+  }, "打开的弹窗").catch(() => undefined);
+  if (opened) {
     const shown = await attach(browser, opened.targetId);
-    await waitFor(() => shown.eval(`!!document.getElementById("search")`), "弹窗显示条目列表与搜索框");
+    const popupIntent = () => shown.eval(`document.body.dataset.intent ?? null`);
+    if (claims === 0) {
+      // 弹窗应当领到：等它处理完 state
+      if (await waitFor(async () => (await popupIntent()) === "search", "弹窗领到意图").catch(() => false)) claims += 1;
+    } else {
+      // 这里已经领到：弹窗显示出列表之后，它不应也领到
+      await waitFor(() => shown.eval(`!!document.getElementById("search")`), "弹窗显示条目列表");
+      if ((await popupIntent()) === "search") claims += 1;
+    }
   }
+  assert.equal(claims, 1, "测试与弹窗合计恰好领到一次");
   assert.equal((await send({ type: "state" })).intent, undefined, "取走即作废");
   ok("上次使用的登录排在最前并带标记；菜单中的「搜索全部条目…」关闭菜单并请弹窗打开搜索");
 }

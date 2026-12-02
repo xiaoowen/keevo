@@ -26,6 +26,12 @@ pub const SAVE_LIMIT: usize = 5;
 /// `candidates` 的频率限制（`spec/ipc.md` §5.2）：同一配对在任意 10 分钟内最多查询这么多不同的站点。
 pub const QUERY_DISTINCT_LIMIT: usize = 60;
 
+/// 配对实例的编号（[`PairingRecord::instance`]）：进程内单调递增，从 1 开始，不会重复。
+fn next_instance() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 一项站点授权：某个配对可以为某个条目在某个站点取用凭据（`spec/ipc.md` §5.2）。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,6 +145,7 @@ impl PairingCache {
                     browser: r.browser,
                     name: r.name,
                     paired_at_ms: r.paired_at_ms,
+                    instance: next_instance(),
                 }),
                 _ => skipped = skipped.saturating_add(1),
             }
@@ -527,8 +534,9 @@ impl PairingStore for Bound<'_> {
         self.cache.gate(pk, item_id, site, now)
     }
 
-    /// 先写数据库，成功后才更新内存：写入失败时配对按拒绝处理（§4.2）。
-    fn save(&mut self, record: PairingRecord) -> std::io::Result<()> {
+    /// 先写数据库，成功后才更新内存：写入失败时配对按拒绝处理（§4.2）。进入内存时分配新的配对实例编号。
+    fn save(&mut self, mut record: PairingRecord) -> std::io::Result<()> {
+        record.instance = next_instance();
         let json = RecordJson {
             v: 1,
             extension_origin: record.extension_origin.clone(),
@@ -605,6 +613,7 @@ mod tests {
             browser: "com.google.Chrome".into(),
             name: format!("Chrome {n}"),
             paired_at_ms: 1,
+            instance: 0,
         }
     }
 
