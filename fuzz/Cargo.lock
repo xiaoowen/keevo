@@ -665,7 +665,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "keevo-crypto",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-crypto"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "aes",
  "argon2",
@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-format"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "keevo-crypto",
  "serde",
@@ -728,7 +728,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-generator"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "keevo-crypto",
  "zeroize",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-ipc"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "keevo-crypto",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-ssh"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "base64",
  "keevo-crypto",
@@ -756,7 +756,7 @@ dependencies = [
 
 [[package]]
 name = "keevo-store"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "keevo-crypto",
  "rusqlite",
