@@ -69,14 +69,45 @@ public enum Snapshots {
             model.onboardingStep = step
             await shooter.shoot("onboarding-\(step.rawValue)", size: onboarding) { RootView() }
         }
-        model.onboardingStep = nil
-        // 应急包 PDF：写到输出目录，便于检查
-        if shooter.wants("emergency-kit") {
-            let pdf = EmergencyKit.pdf(secretKey: secretKey.expose(), accountId: model.accountId, created: Date())
-            try? pdf.write(to: out.appendingPathComponent("emergency-kit.pdf"))
+        // 应急包上印出主密码（设计稿"Keevo 应急包：填入主密码"）：新建账户时设置的主密码已经核对过
+        await shooter.shoot("onboarding-kit-password", size: onboarding) {
+            ScrollView {
+                VStack(spacing: 20) { KitStep(includePassword: true) }
+                    .frame(width: 400)
+                    .padding(.top, 52)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
+            }
+            .background(KV.Colors.bgCanvas)
         }
-        await shooter.shoot("emergency-kit-sheet", sheet: true) { EmergencyKitSheet() }
+        model.onboardingStep = nil
+        // 应急包 PDF：写到输出目录，便于检查。印上主密码的两份：带空格的口令短语；最长能印的主密码
+        if shooter.wants("emergency-kit") {
+            let kits: [(String, String?)] = [
+                ("emergency-kit", nil),
+                ("emergency-kit-password", "Lantern orbit 7 quiver　全角空格"),
+                ("emergency-kit-password-longest", String(repeating: "Wq8#kd2-", count: 25)),
+            ]
+            for (name, password) in kits {
+                let pdf = EmergencyKit.pdf(secretKey: secretKey.expose(), accountId: model.accountId, created: Date(), masterPassword: password)
+                try? pdf.write(to: out.appendingPathComponent("\(name).pdf"))
+            }
+        }
+        // 面板关闭时会清除账户密钥与主密码，每张（浅色、深色）截图之前重新放入。
+        // 刚用主密码验证过：直接印上；刚用 Touch ID 验证过：就地输入主密码并核对
+        let kitPassword = model.pendingKitPassword
+        for (name, include, password) in [
+            ("emergency-kit-sheet", false, kitPassword),
+            ("emergency-kit-sheet-password", true, kitPassword),
+            ("emergency-kit-sheet-touchid", true, nil),
+        ] {
+            await shooter.shoot(name, sheet: true, prepare: {
+                model.pendingSecretKey = secretKey
+                model.pendingKitPassword = password
+            }) { EmergencyKitSheet(includePassword: include) }
+        }
         model.pendingSecretKey = nil
+        model.pendingKitPassword = nil
 
         let ids: SampleItems
         do {
@@ -290,9 +321,13 @@ private struct Shooter {
         filters.isEmpty || filters.contains(where: { name.contains($0) })
     }
 
-    mutating func shoot<V: View>(_ name: String, size: CGSize? = nil, sheet: Bool = false, @ViewBuilder _ view: () -> V) async {
+    /// `prepare` 在每一张之前运行：上一张关闭时视图可能清除了模型中的状态。
+    mutating func shoot<V: View>(
+        _ name: String, size: CGSize? = nil, sheet: Bool = false, prepare: () -> Void = {}, @ViewBuilder _ view: () -> V
+    ) async {
         guard wants(name) else { return }
         for dark in [false, true] {
+            prepare()
             let base = view().tinted.environment(model)
             let host: NSHostingView<AnyView>
             if let size {

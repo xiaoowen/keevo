@@ -49,6 +49,7 @@ extension AppModel {
         onboardingStep = nil
         savedOnboardingStep = nil
         pendingSecretKey = nil
+        pendingKitPassword = nil
         PracticeSchedule.start()
         switch next {
         case .importData: showingImport = true
@@ -325,16 +326,24 @@ private struct PasswordStep: View {
 
 // MARK: - ② 应急包
 
-private struct KitStep: View {
+struct KitStep: View {
     @Environment(AppModel.self) private var model
     @ViewState private var saved = false
     @ViewState private var asking = false
+    /// 把主密码印在应急包上：默认不勾选，也不记住上次的选择。
+    @ViewState private var includePassword: Bool
+
+    init(includePassword: Bool = false) {
+        _includePassword = ViewState(initialValue: includePassword)
+    }
 
     var body: some View {
+        let password = KitPassword(include: includePassword, verified: model.pendingKitPassword)
         Headline(title: tr("保存你的应急包"), subtitle: tr("在新设备上登录或从备份恢复时需要它"))
         if let key = model.pendingSecretKey {
-            KitPreview(secretKey: key.expose())
-            KitActions(secretKey: key, accountId: model.accountId)
+            KitPreview(secretKey: key.expose(), password: password)
+            KitPasswordChoice(include: $includePassword, reentryHint: tr("印上主密码前，请再输入一次"))
+            KitActions(secretKey: key, accountId: model.accountId, password: password)
         } else {
             // 中途锁定或退出过：内存中的账户密钥已清除，验证后重新取出
             Banner(kind: .info, message: tr("验证身份后显示账户密钥"))
@@ -343,7 +352,7 @@ private struct KitStep: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             NumberedStep(n: 1, text: tr("打印出来，或抄写账户密钥。"))
-            NumberedStep(n: 2, text: tr("和主密码分开存放在安全的地方。"))
+            NumberedStep(n: 2, text: includePassword ? tr("存放在只有你能拿到的地方。") : tr("和主密码分开存放在安全的地方。"))
             NumberedStep(n: 3, text: tr("打印后删除保存的 PDF，不要截图或存进云端笔记"))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -351,7 +360,11 @@ private struct KitStep: View {
             .toggleStyle(.checkbox)
             .font(KV.Typography.body)
             .frame(maxWidth: .infinity, alignment: .leading)
-        Button(tr("继续")) { model.goToOnboarding(model.touchIDAvailable ? .touchID : .browser) }
+        Button(tr("继续")) {
+            // 之后的步骤不再需要（开启 Touch ID 用的是上一步保留的主密码）
+            model.pendingKitPassword = nil
+            model.goToOnboarding(model.touchIDAvailable ? .touchID : .browser)
+        }
             .buttonStyle(KVButtonStyle(kind: .primary, fullWidth: true))
             .keyboardShortcut(.defaultAction)
             .disabled(!saved || model.pendingSecretKey == nil)
@@ -379,9 +392,36 @@ struct NumberedStep: View {
     }
 }
 
-/// 应急包的预览（设计稿）：二维码、名称、内容与账户密钥。
+/// 应急包上的主密码（设计稿"Keevo 应急包：填入主密码"）：不印（留出书写处）、勾选了但还没有核对、可以印出。
+enum KitPassword: Equatable {
+    case blank
+    case pending
+    case ready(String)
+
+    /// `verified`：已核对过的主密码（新建账户时设置的，或刚用主密码验证的）。太长印不下时仍算没有准备好。
+    init(include: Bool, verified: String?) {
+        if !include {
+            self = .blank
+        } else if let verified, EmergencyKit.canPrint(verified) {
+            self = .ready(verified)
+        } else {
+            self = .pending
+        }
+    }
+
+    /// 印在 PDF 上的主密码；不印时为 nil。
+    var printed: String? {
+        if case .ready(let password) = self { password } else { nil }
+    }
+
+    /// 能否保存或打印：勾选了但还没有核对通过时不能。
+    var canOutput: Bool { self != .pending }
+}
+
+/// 应急包的预览（设计稿）：二维码、名称、内容与账户密钥；勾选印上主密码时多一行主密码（只显示圆点）。
 struct KitPreview: View {
     let secretKey: String
+    var password: KitPassword = .blank
 
     var body: some View {
         HStack(spacing: 14) {
@@ -394,13 +434,26 @@ struct KitPreview: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(tr("Keevo 应急包 · PDF")).font(KV.Typography.bodyStrong)
-                Text(tr("账户密钥、二维码、账户 ID 与主密码书写处"))
+                Text(password == .blank ? tr("账户密钥、二维码、账户 ID 与主密码书写处") : tr("账户密钥、二维码、账户 ID 与主密码"))
                     .font(KV.Typography.footnote)
                     .foregroundStyle(KV.Colors.fgSecondary)
                 // 数字与字母分色，便于抄写（docs/ux.md §5）
                 classifiedText(secretKey, font: KV.Typography.mono)
                     .font(KV.Typography.mono)
                     .textSelection(.enabled)
+                if password != .blank {
+                    HStack(alignment: .firstTextBaseline, spacing: KV.Space.s2) {
+                        Text(tr("主密码")).font(KV.Typography.caption).foregroundStyle(KV.Colors.fgSecondary)
+                        if password.printed != nil {
+                            // 不显示主密码本身，也不透露长度
+                            Text(verbatim: "••••••••••••").font(KV.Typography.mono).tracking(1)
+                        } else {
+                            Text(tr("核对后印上")).font(KV.Typography.footnote).foregroundStyle(KV.Colors.fgSecondary)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(password.printed != nil ? tr("主密码：将印在应急包上") : tr("主密码：核对后印上"))
+                }
             }
             Spacer(minLength: 0)
         }
@@ -412,11 +465,91 @@ struct KitPreview: View {
     }
 }
 
-/// 保存 PDF 与打印。
+/// "把主密码印在应急包上"：勾选框与说明；还没有核对过的主密码时就地输入并核对；勾选后提醒风险。
+struct KitPasswordChoice: View {
+    @Environment(AppModel.self) private var model
+    @Binding var include: Bool
+    /// 就地输入时，输入框下说明为什么要再输入一次。
+    let reentryHint: String
+    @ViewState private var typed = ""
+    @ViewState private var problem: String?
+    @ViewState private var checking = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: KV.Space.s3) {
+            VStack(alignment: .leading, spacing: KV.Space.s1) {
+                Toggle(tr("把主密码印在应急包上"), isOn: $include)
+                    .toggleStyle(.checkbox)
+                    .font(KV.Typography.body)
+                Text(tr("忘记主密码时，可以从应急包上找回。不勾选时留出空白，由你决定是否手写。"))
+                    .font(KV.Typography.footnote)
+                    .foregroundStyle(KV.Colors.fgSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 22)
+            }
+            if include {
+                if let verified = model.pendingKitPassword {
+                    if !EmergencyKit.canPrint(verified) {
+                        tooLong.padding(.leading, 22)
+                    }
+                } else {
+                    reentry.padding(.leading, 22)
+                }
+                Banner(kind: .warning, message: tr("拿到这页纸和你的保险库数据，就能打开保险库。建议直接打印，不要保存 PDF。"))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: include) { problem = nil }
+    }
+
+    private var tooLong: some View {
+        Text(tr("主密码超过 {} 个字符，一页印不下。请不要勾选，自己手写在应急包上", "\(EmergencyKit.maxPrintedPasswordLength)"))
+            .font(KV.Typography.caption)
+            .foregroundStyle(KV.Colors.statusDangerFg)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// 刚才用 Touch ID 验证的（或中途锁定过）：输入主密码，在本机核对后才印上。
+    private var reentry: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .lastTextBaseline, spacing: KV.Space.s2) {
+                LabeledInput(label: tr("主密码"), focused: focused) {
+                    SecureField("", text: $typed)
+                        .focused($focused)
+                        .onSubmit(check)
+                }
+                Button(tr("核对"), action: check)
+                    .buttonStyle(.kvBordered)
+                    .disabled(typed.isEmpty || checking)
+                if checking { ProgressView().controlSize(.small) }
+            }
+            Text(problem ?? reentryHint)
+                .font(KV.Typography.caption)
+                .foregroundStyle(problem == nil ? KV.Colors.fgSecondary : KV.Colors.statusDangerFg)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { focused = true }
+    }
+
+    private func check() {
+        guard !typed.isEmpty, !checking else { return }
+        checking = true
+        let password = typed
+        Task {
+            problem = await model.verifyKitPassword(password)
+            typed = ""
+            checking = false
+        }
+    }
+}
+
+/// 保存 PDF 与打印。勾选了印上主密码但还没有核对通过时不可用。
 struct KitActions: View {
     @Environment(AppModel.self) private var model
     let secretKey: SecretValue
     let accountId: String
+    var password: KitPassword = .blank
 
     var body: some View {
         HStack(spacing: 8) {
@@ -425,10 +558,11 @@ struct KitActions: View {
             Button { print() } label: { Label(tr("打印…"), systemImage: "printer") }
                 .buttonStyle(KVButtonStyle(kind: .secondary, fullWidth: true))
         }
+        .disabled(!password.canOutput)
     }
 
     private var pdf: Data {
-        EmergencyKit.pdf(secretKey: secretKey.expose(), accountId: accountId, created: Date())
+        EmergencyKit.pdf(secretKey: secretKey.expose(), accountId: accountId, created: Date(), masterPassword: password.printed)
     }
 
     private func save() {
@@ -684,11 +818,44 @@ enum EmergencyKit {
         return image
     }
 
-    /// A4 一页的 PDF。只在内存中生成，由用户选择保存或打印。
+    /// 印在应急包上的主密码最多多少个字符（规范化之后）：再长一页 A4 就放不下。
+    static let maxPrintedPasswordLength = 200
+
+    /// 主密码印出的形式：与解锁时一样做 NFKD 规范化（spec/crypto.md §6），照着输入就能解锁
+    /// （例如全角空格印成普通空格）。
+    static func printedForm(_ password: String) -> String {
+        password.decomposedStringWithCompatibilityMapping
+    }
+
+    static func canPrint(_ password: String) -> Bool {
+        printedForm(password).count <= maxPrintedPasswordLength
+    }
+
+    /// 逐字印出主密码：空格印成 `mark` 色的 ␣，其他看不见的字符印成 `mark` 色的 ⟨U+XXXX⟩。
+    static func passwordText(_ password: String, mark: Color) -> Text {
+        printedForm(password).reduce(Text(verbatim: "")) { partial, c in
+            if c == " " {
+                return partial + Text(verbatim: "␣").foregroundColor(mark)
+            }
+            if c.unicodeScalars.allSatisfy(isInvisible) {
+                let codes = c.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined(separator: " ")
+                return partial + Text(verbatim: "⟨\(codes)⟩").foregroundColor(mark)
+            }
+            return partial + Text(verbatim: String(c))
+        }
+    }
+
+    private static func isInvisible(_ s: Unicode.Scalar) -> Bool {
+        s.properties.isWhitespace || s.properties.isDefaultIgnorableCodePoint
+            || [.control, .format, .lineSeparator, .paragraphSeparator].contains(s.properties.generalCategory)
+    }
+
+    /// A4 一页的 PDF。只在内存中生成，由用户选择保存或打印。`masterPassword` 不为 nil 时印出主密码，
+    /// 否则留出书写处。
     @MainActor
-    static func pdf(secretKey: String, accountId: String, created: Date) -> Data {
+    static func pdf(secretKey: String, accountId: String, created: Date, masterPassword: String? = nil) -> Data {
         let size = CGSize(width: 595, height: 842)
-        let page = KitPage(secretKey: secretKey, accountId: accountId, created: created)
+        let page = KitPage(secretKey: secretKey, accountId: accountId, created: created, masterPassword: masterPassword)
             .frame(width: size.width, height: size.height)
             .environment(\.colorScheme, .light)
         let renderer = ImageRenderer(content: page)
@@ -715,6 +882,8 @@ private struct KitPage: View {
     let secretKey: String
     let accountId: String
     let created: Date
+    /// 印出的主密码；nil 时留出书写处。
+    var masterPassword: String?
 
     private let ink = Color.black
     private let gray = Color(white: 0.4)
@@ -730,7 +899,9 @@ private struct KitPage: View {
                 Spacer()
                 Text(tr("创建于 {}", "\(created.formatted(.dateTime.year().month().day()))")).font(.system(size: 11)).foregroundStyle(gray)
             }
-            Text(tr("在新设备上登录、或从备份恢复时，需要下面的账户密钥和你的主密码。打印出来，和主密码分开存放在安全的地方。Keevo 不保存它们，丢失后没有人能帮你恢复数据。"))
+            Text(masterPassword == nil
+                ? tr("在新设备上登录、或从备份恢复时，需要下面的账户密钥和你的主密码。打印出来，和主密码分开存放在安全的地方。Keevo 不保存它们，丢失后没有人能帮你恢复数据。")
+                : tr("在新设备上登录、或从备份恢复时，需要下面的账户密钥和主密码。打印出来，存放在只有你能拿到的地方。Keevo 不保存它们，丢失后没有人能帮你恢复数据。"))
                 .font(.system(size: 12))
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 16) {
@@ -762,19 +933,26 @@ private struct KitPage: View {
             }
             .padding(18)
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ink, lineWidth: 1.5))
-            field(tr("主密码（可选，自己决定是否写在这里）")) {
-                VStack(spacing: 26) {
-                    Rectangle().fill(line).frame(height: 1)
-                    Rectangle().fill(line).frame(height: 1)
+            if let masterPassword {
+                printedPassword(masterPassword)
+                Text(tr("这页纸上同时有账户密钥和主密码：拿到它和你的保险库数据，就能打开保险库。请把它当作保险库本身来保管。"))
+                    .font(.system(size: 11, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                field(tr("主密码（可选，自己决定是否写在这里）")) {
+                    VStack(spacing: 26) {
+                        Rectangle().fill(line).frame(height: 1)
+                        Rectangle().fill(line).frame(height: 1)
+                    }
+                    .padding(.top, 22)
                 }
-                .padding(.top, 22)
+                Text(tr("如果把主密码写在这页纸上，请把它当作保险库本身来保管。"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(gray)
             }
-            Text(tr("如果把主密码写在这页纸上，请把它当作保险库本身来保管。"))
-                .font(.system(size: 10))
-                .foregroundStyle(gray)
             VStack(alignment: .leading, spacing: 8) {
                 Text(tr("怎样保管")).font(.system(size: 13, weight: .semibold))
-                ForEach(Array([tr("打印出来，或抄写账户密钥。"), tr("和主密码分开存放在安全的地方，例如家里的抽屉。"), tr("不要存进其他云端笔记或截图；保存的 PDF 打印后请删除。")].enumerated()), id: \.offset) { i, s in
+                ForEach(Array(keepingTips.enumerated()), id: \.offset) { i, s in
                     Text("\(i + 1). \(s)").font(.system(size: 11))
                 }
             }
@@ -784,6 +962,32 @@ private struct KitPage: View {
         .foregroundStyle(ink)
         .padding(48)
         .background(Color.white)
+    }
+
+    private var keepingTips: [String] {
+        masterPassword == nil
+            ? [tr("打印出来，或抄写账户密钥。"), tr("和主密码分开存放在安全的地方，例如家里的抽屉。"), tr("不要存进其他云端笔记或截图；保存的 PDF 打印后请删除。")]
+            : [tr("打印出来，不要截图或存进云端笔记。"), tr("存放在只有你能拿到的地方，例如上锁的抽屉。"), tr("保存过的 PDF，打印后请删除。")]
+    }
+
+    /// 印出的主密码：单独一个框，等宽字体，太长时换行、不截断；越长字越小，保证一页放得下。
+    private func printedPassword(_ password: String) -> some View {
+        let length = EmergencyKit.printedForm(password).count
+        let size: CGFloat = length <= 46 ? 16 : (length <= 120 ? 13 : 11)
+        let hasSpace = EmergencyKit.printedForm(password).contains(" ")
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(tr("主密码")).font(.system(size: 10, weight: .semibold)).foregroundStyle(gray)
+            EmergencyKit.passwordText(password, mark: Color(white: 0.55))
+                .font(.system(size: size, weight: .semibold, design: .monospaced))
+                .lineSpacing(size * 0.3)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(hasSpace ? tr("区分大小写；␣ 表示一个空格。") : tr("区分大小写。"))
+                .font(.system(size: 10))
+                .foregroundStyle(gray)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ink, lineWidth: 1.5))
     }
 
     private func field(_ label: String, @ViewBuilder content: () -> some View) -> some View {
@@ -799,11 +1003,13 @@ private struct KitPage: View {
 extension AppModel {
     var accountId: String { (try? vault?.accountId()) ?? "" }
 
-    /// 验证身份后取出账户密钥（重新保存应急包）。
+    /// 验证身份后取出账户密钥（重新保存应急包）。用主密码验证时记下它，用户选择印上主密码时不必再输入；
+    /// 用 Touch ID 验证时没有主密码，印上之前要就地输入并核对。
     func revealEmergencyKit(password: String?) async -> Bool {
         guard let vault else { return false }
         do {
             pendingSecretKey = try await Task.detached { try vault.emergencyKitSecretKey(password: password) }.value
+            pendingKitPassword = password
             errorMessage = nil
             return true
         } catch KeevoError.Cancelled {
@@ -813,14 +1019,39 @@ extension AppModel {
             return false
         }
     }
+
+    /// 核对要印在应急包上的主密码（只在本机核对）。通过时记下它并返回 nil，否则返回说明。
+    func verifyKitPassword(_ password: String) async -> String? {
+        guard let vault else { return Self.describe(KeevoError.Locked) }
+        guard EmergencyKit.canPrint(password) else {
+            return tr("主密码超过 {} 个字符，一页印不下。请不要勾选，自己手写在应急包上", "\(EmergencyKit.maxPrintedPasswordLength)")
+        }
+        do {
+            try await Task.detached { try vault.reverify(password: password) }.value
+        } catch KeevoError.WrongCredentials {
+            return tr("主密码不正确。")
+        } catch {
+            if case KeevoError.Locked = error { lock() }
+            return Self.describe(error)
+        }
+        pendingKitPassword = password
+        return nil
+    }
 }
 
-/// 设置中重新保存应急包。
+/// 设置中重新保存应急包（设计稿"Keevo 应急包：填入主密码"）。
 struct EmergencyKitSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    /// 把主密码印在应急包上：默认不勾选，也不记住上次的选择。
+    @ViewState private var includePassword: Bool
+
+    init(includePassword: Bool = false) {
+        _includePassword = ViewState(initialValue: includePassword)
+    }
 
     var body: some View {
+        let password = KitPassword(include: includePassword, verified: model.pendingKitPassword)
         SheetScaffold(
             focusContainer: true,
             title: tr("应急包"),
@@ -830,20 +1061,27 @@ struct EmergencyKitSheet: View {
         ) {
             VStack(alignment: .leading, spacing: KV.Space.s3) {
                 if let key = model.pendingSecretKey {
-                    KitPreview(secretKey: key.expose())
-                    KitActions(secretKey: key, accountId: model.accountId)
+                    KitPreview(secretKey: key.expose(), password: password)
+                    KitPasswordChoice(include: $includePassword, reentryHint: tr("刚才是用 Touch ID 验证的，印上主密码前要再输入一次"))
+                    KitActions(secretKey: key, accountId: model.accountId, password: password)
                 }
-                Text(tr("打印或存到 U 盘后，请删除电脑上的这份 PDF"))
-                    .font(KV.Typography.footnote)
-                    .foregroundStyle(KV.Colors.fgSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                // 勾选后改由上方的风险提示说明
+                if !includePassword {
+                    Text(tr("打印或存到 U 盘后，请删除电脑上的这份 PDF"))
+                        .font(KV.Typography.footnote)
+                        .foregroundStyle(KV.Colors.fgSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } footer: {
             Button(tr("完成")) { dismiss() }
                 .buttonStyle(.kvPrimary)
                 .keyboardShortcut(.defaultAction)
         }
-        .onDisappear { model.pendingSecretKey = nil }
+        .onDisappear {
+            model.pendingSecretKey = nil
+            model.pendingKitPassword = nil
+        }
     }
 }
 

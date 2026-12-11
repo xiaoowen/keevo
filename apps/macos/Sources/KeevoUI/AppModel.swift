@@ -23,6 +23,9 @@ final class AppModel {
     var errorMessage: String?
     /// 新建账户后只展示一次的账户密钥（句柄，显示时才取出明文）。
     var pendingSecretKey: SecretValue?
+    /// 已核对过的主密码，只用于印在应急包上：新建账户时设置的，或重新保存应急包时用主密码验证的。
+    /// 只在应急包界面打开期间保留，离开或锁定时清除。
+    var pendingKitPassword: String?
     /// 解锁时发现 KDF 参数异常地高，等待用户确认（spec/crypto.md §5.3）。
     var pendingKdf: KdfInfo?
     private(set) var vaults: [VaultEntry] = []
@@ -292,6 +295,7 @@ final class AppModel {
             }.value
             self.vault = account.vault
             self.pendingSecretKey = account.secretKey
+            self.pendingKitPassword = password
             try self.didUnlock()
             self.startBrowserService()
             self.startDeveloperServices()
@@ -509,6 +513,7 @@ final class AppModel {
         clearPreviews()
         breachChecking = false
         pendingSecretKey = nil
+        pendingKitPassword = nil
         pendingKdf = nil
         dataVersion &+= 1
         Clipboard.clearIfOwned()
