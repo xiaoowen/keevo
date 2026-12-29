@@ -1,5 +1,10 @@
 Keevo 0.1.0-alpha.5：应急包可以选择印上主密码。忘记主密码时，Keevo 无法替你重置，以前只能靠自己手写在应急包上的那一份；现在保存应急包时可以直接把主密码印上去。其余功能与已知限制见 [0.1.0-alpha.1 的发布说明](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.1)与 [0.1.0-alpha.4 的发布说明](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.4)，下文写明有变化的部分。
 
+> **开始试用之前**（2026-12-29 补充，[最新的安装说明](https://github.com/xiaoowen/keevo/blob/master/docs/alpha/install.md)）：
+> - 只支持搭载 Apple 芯片（M 系列）的 Mac，在 Intel Mac 上无法打开。
+> - 还没有经过第三方安全审计，目前的评审由 AI 模型完成。试用期间请先保留原来的密码管理器和其中的数据。
+> - 默认的备份文件夹和数据在同一块硬盘上，请在"设置 → 备份"中把位置改到外置硬盘等其他位置。
+
 **安装或更新之前请先阅读[安装说明](https://github.com/xiaoowen/keevo/blob/v0.1.0-alpha.5/docs/alpha/install.md)**：应用没有经过 Apple 公证，安装前要用 Sigstore 核对下载的文件，第一次打开需要在系统设置中放行。
 
 **从 0.1.0-alpha.4 更新**：按安装说明的"更新"一节替换 `Keevo.app`，打开新版本后在 `chrome://extensions` 中点 Keevo 卡片上的"重新加载"（这一版扩展的功能没有变化，重新加载后显示新的版本号）。数据与浏览器的配对都会保留。从 0.1.0-alpha.2 或更早的版本更新时，另按 [0.1.0-alpha.3 的发布说明](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.3)重新安装一次扩展。

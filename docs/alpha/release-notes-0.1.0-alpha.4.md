@@ -1,4 +1,4 @@
-Keevo 0.1.0-alpha.4：SSH Agent 支持 ECDSA 与 RSA 密钥，加密导出文件可以带附件，扩展新增生成密码、相似域名提示与最近使用。这一版修复了第六轮外部安全评审发现的问题；浏览器协议 v2–v4、导出文件第 2 版与密钥引用、命令行、SSH Agent 三份规范随之冻结。其余功能与已知限制见 [0.1.0-alpha.1 的发布说明](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.1)，下文写明有变化的部分。
+Keevo 0.1.0-alpha.4：SSH Agent 支持 ECDSA 与 RSA 密钥，加密导出文件可以带附件，扩展新增生成密码、相似域名提示与最近使用。这一版修复了第六轮安全评审（由外部 AI 模型完成，不是第三方审计）发现的问题；浏览器协议 v2–v4、导出文件第 2 版与密钥引用、命令行、SSH Agent 三份规范随之冻结。其余功能与已知限制见 [0.1.0-alpha.1 的发布说明](https://github.com/xiaoowen/keevo/releases/tag/v0.1.0-alpha.1)，下文写明有变化的部分。
 
 **安装或更新之前请先阅读[安装说明](https://github.com/xiaoowen/keevo/blob/v0.1.0-alpha.4/docs/alpha/install.md)**：应用没有经过 Apple 公证，安装前要用 Sigstore 核对下载的文件，第一次打开需要在系统设置中放行。
 
@@ -32,7 +32,7 @@ Keevo 0.1.0-alpha.4：SSH Agent 支持 ECDSA 与 RSA 密钥，加密导出文件
 
 ## 修复
 
-以下来自第六轮外部安全评审及其五次确认评审，评审报告与处理记录在 [docs/reviews](https://github.com/xiaoowen/keevo/tree/v0.1.0-alpha.4/docs/reviews)。没有发现严重或高危问题，也没有发现秘密泄露。
+以下来自第六轮安全评审及其五次确认评审（均由外部 AI 模型完成，不是第三方审计），评审报告与处理记录在 [docs/reviews](https://github.com/xiaoowen/keevo/tree/v0.1.0-alpha.4/docs/reviews)。没有发现严重或高危问题，也没有发现秘密泄露。
 
 - **扩展的写入确认**：撤销配对、重新配对或者锁定又解锁之后，之前确认过的保存与更新一律作废，不会在之后写入。
 - **命令行与 SSH Agent 的确认**：识别请求来自哪个程序时，拒绝不可能的进程链，并核对对端在连接建立之前就已存在；长连接逐个请求核对进程。排队等待的请求轮到时重新检查"拒绝"的记录，确认的期限从请求到达时算起。
